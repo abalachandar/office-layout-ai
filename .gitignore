@@ -20,6 +20,9 @@ dist/
 .vscode/
 *.swp
 
+# Generated validation bundle
+frontend/scripts/.validate.bundle.mjs
+
 # Uploads / generated artifacts
 backend/uploads/
 *.log
