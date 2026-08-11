@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+backend/venv/
+venv/
+.env
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Uploads / generated artifacts
+backend/uploads/
+*.log

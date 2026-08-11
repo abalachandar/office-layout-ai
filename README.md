@@ -1,0 +1,182 @@
+# Office Layout AI
+
+An AI-powered senior interior design architect that generates multiple 3D office layouts from DXF floor plans. Upload your AutoCAD DXF file, configure preferences, and get instant layout options with work areas, meeting rooms, pantry, collaboration zones, and more.
+
+Inspired by [laiout.co](https://laiout.co/).
+
+## Features
+
+### DXF Floor Plan Parsing
+- Reads AutoCAD DXF files and auto-detects walls, doors, windows, and structural columns
+- Supports standard AEC (Architecture, Engineering, Construction) layer naming conventions
+- Infers geometry from unnamed layers using heuristics
+
+### MEP Architecture Analysis
+- Identifies HVAC zones, ductwork routes, and air-handling coverage
+- Detects electrical points, panels, lighting grids, and data outlets
+- Locates plumbing wet points for pantry/restroom placement
+- Reads fire exits, sprinkler heads, and fire protection systems
+- Generates compliance constraints (fire code, clearances, occupancy limits)
+
+### AI Layout Generation
+- Generates up to 5 distinct layout variants per floor plan
+- Layout strategies: Perimeter-First, Open-Plan Central, Team Pod Clusters, Hybrid Flex, Executive Wing
+- 14 zone types: Work Area, Meeting Room, Pantry, Reception, Executive Cabin, Phone Booth, Server Room, Collaboration Zone, Wellness Room, and more
+- 18 furniture types with accurate dimensions
+- 7 design styles: Modern, Industrial, Minimalist, Biophilic, Corporate, Startup, Coworking
+- MEP-aware placement (aligns pantry with plumbing, server room with electrical panels)
+- Cost and carbon estimates per layout
+
+### 3D Visualisation
+- Interactive 3D scene with orbit controls (rotate, pan, zoom)
+- Detailed furniture rendering (desks, chairs, conference tables, plants, etc.)
+- Zone colour-coding with labels
+- Wall rendering with transparency for interior walls
+- Switchable 2D plan view
+
+### Comparison & Metrics
+- Side-by-side layout gallery with mini floor plan previews
+- Per-layout metrics: capacity, desk count, meeting rooms, efficiency score
+- Cost estimation and carbon footprint
+- MEP constraint report with recommendations
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|-----------|
+| Frontend | React 18 + TypeScript + Vite |
+| 3D Engine | Three.js via @react-three/fiber + @react-three/drei |
+| Styling | Tailwind CSS |
+| Backend | Python FastAPI |
+| DXF Parsing | ezdxf |
+| Geometry | Shapely, NumPy, SciPy |
+
+## Project Structure
+
+```
+office-layout-ai/
+├── backend/
+│   ├── app/
+│   │   ├── api/routes.py           # REST API endpoints
+│   │   ├── main.py                 # FastAPI application
+│   │   ├── models/schemas.py       # Pydantic data models
+│   │   └── services/
+│   │       ├── dxf_parser.py       # DXF file parsing engine
+│   │       ├── layout_engine.py    # AI layout generation
+│   │       └── mep_analyzer.py     # MEP architecture analysis
+│   ├── create_sample_dxf.py        # Generate test DXF files
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── App.tsx                 # Main application
+│   │   ├── components/
+│   │   │   ├── Header.tsx          # Navigation header
+│   │   │   ├── Hero.tsx            # Landing section
+│   │   │   ├── UploadPanel.tsx     # DXF drag-and-drop upload
+│   │   │   ├── PreferencesPanel.tsx# Layout configuration UI
+│   │   │   ├── LayoutGallery.tsx   # Layout cards with mini previews
+│   │   │   ├── LayoutDetail.tsx    # Detail view with 3D/2D toggle
+│   │   │   ├── Scene3D.tsx         # Three.js 3D scene
+│   │   │   ├── MEPReport.tsx       # MEP analysis dashboard
+│   │   │   └── Footer.tsx
+│   │   ├── types/index.ts          # TypeScript type definitions
+│   │   └── utils/api.ts            # API client
+│   ├── package.json
+│   └── tailwind.config.js
+└── sample-files/
+    └── sample_office.dxf           # Example DXF for testing
+```
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.10+
+- Node.js 18+
+- npm 8+
+
+### Backend Setup
+
+```bash
+cd office-layout-ai/backend
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+The API will be available at `http://localhost:8000`. API docs at `http://localhost:8000/docs`.
+
+### Frontend Setup
+
+```bash
+cd office-layout-ai/frontend
+npm install
+npm run dev
+```
+
+The frontend will be available at `http://localhost:5173` and proxies API requests to the backend.
+
+### Generate a Sample DXF
+
+```bash
+cd office-layout-ai/backend
+python3 create_sample_dxf.py
+```
+
+This creates `sample-files/sample_office.dxf` — a 40m × 25m office floor plan with interior walls, doors, windows, structural columns, HVAC ducts, electrical grid, plumbing points, and fire exits.
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/api/upload-dxf` | Upload DXF file and generate layouts |
+| `POST` | `/api/generate-demo` | Generate layouts from synthetic floor plan |
+| `GET`  | `/api/projects` | List all generated projects |
+| `GET`  | `/api/projects/{id}` | Get project details with layouts |
+| `GET`  | `/api/projects/{id}/mep-report` | Get MEP analysis report |
+| `GET`  | `/api/projects/{id}/layouts/{layout_id}` | Get specific layout |
+
+### Example: Generate Demo Layout
+
+```bash
+curl -X POST "http://localhost:8000/api/generate-demo?width=40&height=25&headcount=50&meeting_rooms=3&design_style=modern"
+```
+
+### Example: Upload DXF
+
+```bash
+curl -X POST "http://localhost:8000/api/upload-dxf?headcount=80&design_style=biophilic" \
+  -F "file=@sample-files/sample_office.dxf"
+```
+
+## Configuration Options
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `headcount` | int | 50 | Number of employees (5–500) |
+| `meeting_rooms` | int | 3 | Number of meeting rooms (0–20) |
+| `executive_cabins` | int | 2 | Number of executive cabins (0–10) |
+| `phone_booth_count` | int | 2 | Number of phone booths (0–10) |
+| `open_desk_ratio` | float | 0.7 | Ratio of open desks vs standing desks |
+| `design_style` | enum | modern | modern, industrial, minimalist, biophilic, corporate, startup, coworking |
+| `density` | enum | standard | compact, standard, spacious |
+| `has_pantry` | bool | true | Include pantry/cafeteria |
+| `has_reception` | bool | true | Include reception area |
+| `has_server_room` | bool | true | Include server/IT room |
+| `has_wellness_room` | bool | false | Include wellness room |
+| `has_collaboration_zones` | bool | true | Include collaboration zones |
+| `layout_count` | int | 3 | Number of layout variants (1–5) |
+
+## DXF Layer Conventions
+
+The parser recognises these layer naming patterns:
+
+| Element | Recognised Layer Names |
+|---------|----------------------|
+| Walls | `wall`, `a-wall`, `a_wall`, `structure` |
+| Doors | `door`, `a-door`, `a_door` |
+| Windows | `window`, `a-window`, `glazing` |
+| Columns | `column`, `s-column`, `pillar` |
+| HVAC | `hvac`, `m-hvac`, `duct`, `ventilation` |
+| Electrical | `electrical`, `e-power`, `e-light`, `power`, `data` |
+| Plumbing | `plumbing`, `p-water`, `drainage` |
+| Fire | `fire`, `fire-exit`, `sprinkler` |
