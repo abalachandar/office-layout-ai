@@ -12,7 +12,7 @@
  * backend LayoutEngine (40x25m plate, headcount 50, seed 42), not hand-written.
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -42,8 +42,16 @@ const SCHEMAS: Record<string, { safeParse: (v: unknown) => any }> = {
 };
 
 const here = dirname(fileURLToPath(import.meta.url));
-const fixture = join(here, 'fixtures', 'demo-layouts.json');
-const layouts = JSON.parse(readFileSync(fixture, 'utf8')) as GeneratedLayout[];
+const fixtureDir = join(here, 'fixtures');
+
+/** Every fixture is real backend output, not hand-written JSON. */
+const fixtures = readdirSync(fixtureDir)
+  .filter((f) => f.endsWith('.json'))
+  .sort()
+  .map((file) => ({
+    file,
+    layouts: JSON.parse(readFileSync(join(fixtureDir, file), 'utf8')) as GeneratedLayout[],
+  }));
 
 let totalNodes = 0;
 let totalFailures = 0;
@@ -230,29 +238,37 @@ function checkGeometry(
   return failures;
 }
 
-console.log(`\nValidating ${layouts.length} layouts against @pascal-app/core schemas\n`);
+const totalLayouts = fixtures.reduce((n, f) => n + f.layouts.length, 0);
+console.log(
+  `\nValidating ${totalLayouts} layouts from ${fixtures.length} fixture(s) ` +
+    `against @pascal-app/core schemas`,
+);
 
-console.log('Schema + referential integrity');
-for (const layout of layouts) {
-  const scene = layoutToPascalScene(layout);
-  totalFailures += validateScene(scene, layout.name);
-}
+for (const { file, layouts } of fixtures) {
+  console.log(`\n─── ${file} (${layouts.length} layouts)`);
 
-console.log('\nGeometry');
-for (const layout of layouts) {
-  const scene = layoutToPascalScene(layout);
-  totalFailures += checkGeometry(scene, layout, layout.name);
-}
+  console.log('  Schema + referential integrity');
+  for (const layout of layouts) {
+    const scene = layoutToPascalScene(layout);
+    totalFailures += validateScene(scene, layout.name);
+  }
 
-// Determinism: the same layout must convert to byte-identical output twice,
-// otherwise diffing two variants (or re-converting after an edit) is useless.
-const a = JSON.stringify(layoutToPascalScene(layouts[0]));
-const b = JSON.stringify(layoutToPascalScene(layouts[0]));
-if (a !== b) {
-  console.log('  ✗ conversion is not deterministic');
-  totalFailures++;
-} else {
-  console.log('  ✓ conversion is deterministic');
+  console.log('  Geometry');
+  for (const layout of layouts) {
+    const scene = layoutToPascalScene(layout);
+    totalFailures += checkGeometry(scene, layout, layout.name);
+  }
+
+  // Determinism: the same layout must convert to byte-identical output twice,
+  // otherwise diffing two variants (or re-converting after an edit) is useless.
+  const a = JSON.stringify(layoutToPascalScene(layouts[0]));
+  const b = JSON.stringify(layoutToPascalScene(layouts[0]));
+  if (a !== b) {
+    console.log('  ✗ conversion is not deterministic');
+    totalFailures++;
+  } else {
+    console.log('  ✓ conversion is deterministic');
+  }
 }
 
 console.log(
