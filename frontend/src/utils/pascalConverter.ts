@@ -266,7 +266,10 @@ export function layoutToPascalScene(
     visible: true,
     level: opts.levelIndex,
     children: levelChildren,
-    metadata: stamp({ floorHeight: fp.floor_height ?? 3.0, unit: fp.unit ?? 'meters' }),
+    metadata: stamp({
+      floorHeight: fp.floor_height ?? 3.0,
+      unit: fp.unit ?? 'meters',
+    }),
   };
 
   // --- Slab -----------------------------------------------------------------
@@ -288,9 +291,17 @@ export function layoutToPascalScene(
   };
 
   // --- Walls ----------------------------------------------------------------
-  for (const wall of fp.walls) {
+  let skippedWalls = 0;
+  for (let sourceIndex = 0; sourceIndex < fp.walls.length; sourceIndex++) {
+    const wall = fp.walls[sourceIndex];
     const len = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
-    if (len < 1e-3) continue; // drop degenerate walls the DXF parser sometimes emits
+    if (len < 1e-3) {
+      // Real DXF exports contain zero-length segments. Dropping them means
+      // output indices no longer track input indices, so the source index is
+      // recorded explicitly rather than inferred from position.
+      skippedWalls++;
+      continue;
+    }
 
     const id = nextId('wall');
     const { frontSide, backSide } = classifyWallSides(
@@ -312,7 +323,7 @@ export function layoutToPascalScene(
       frontSide,
       backSide,
       children: [], // doors/windows attach here once the association pass exists
-      metadata: stamp({ isExterior: wall.is_exterior }),
+      metadata: stamp({ isExterior: wall.is_exterior, sourceIndex }),
     };
     levelChildren.push(id);
   }
@@ -343,6 +354,10 @@ export function layoutToPascalScene(
     };
     levelChildren.push(id);
   }
+
+  // Surface what was dropped rather than letting it vanish silently.
+  (nodes[levelId].metadata as Record<string, unknown>).skippedDegenerateWalls =
+    skippedWalls;
 
   return { nodes, rootNodeIds: [siteId] };
 }

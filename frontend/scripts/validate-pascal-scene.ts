@@ -218,10 +218,16 @@ function checkGeometry(
   // 5. Wall length must be preserved, and exterior walls on a closed plate
   //    should resolve one interior face and one exterior face — never two of
   //    the same, which would mean the centroid test misfired.
+  // Pair by the recorded source index, not by position: the converter drops
+  // degenerate segments, so output order does not track input order.
   const walls = Object.values(scene.nodes).filter((n) => n.type === 'wall');
-  for (let i = 0; i < walls.length; i++) {
-    const node = walls[i];
-    const src = layout.floor_plan.walls[i];
+  for (const node of walls) {
+    const { sourceIndex } = node.metadata as { sourceIndex: number };
+    const src = layout.floor_plan.walls[sourceIndex];
+    if (!src) {
+      fail(`${node.id} has no source wall at index ${sourceIndex}`);
+      continue;
+    }
     const [sx, sz] = node.start as [number, number];
     const [ex, ez] = node.end as [number, number];
     const outLen = Math.hypot(ex - sx, ez - sz);
