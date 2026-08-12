@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import {
   ArrowLeft,
   Users,
@@ -9,10 +9,15 @@ import {
   Maximize2,
   LayoutGrid,
   Box,
+  Building2,
   ChevronRight,
 } from 'lucide-react';
 import type { GeneratedLayout, Zone } from '../types';
 import Scene3D from './Scene3D';
+
+// Pascal's runtime is ~3.7 MB — code-split so it only downloads when the
+// Pascal tab is actually opened.
+const PascalScene3D = lazy(() => import('./PascalScene3D'));
 
 interface Props {
   layout: GeneratedLayout;
@@ -20,7 +25,7 @@ interface Props {
 }
 
 export default function LayoutDetail({ layout, onBack }: Props) {
-  const [activeTab, setActiveTab] = useState<'3d' | '2d'>('3d');
+  const [activeTab, setActiveTab] = useState<'3d' | 'pascal' | '2d'>('3d');
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
 
   return (
@@ -147,6 +152,17 @@ export default function LayoutDetail({ layout, onBack }: Props) {
             3D View
           </button>
           <button
+            onClick={() => setActiveTab('pascal')}
+            className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all ${
+              activeTab === 'pascal'
+                ? 'bg-primary-600 text-white shadow'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            <Building2 className="w-4 h-4" />
+            Pascal
+          </button>
+          <button
             onClick={() => setActiveTab('2d')}
             className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all ${
               activeTab === '2d'
@@ -159,11 +175,19 @@ export default function LayoutDetail({ layout, onBack }: Props) {
           </button>
         </div>
 
-        {activeTab === '3d' ? (
-          <Scene3D layout={layout} />
-        ) : (
-          <FloorPlan2D layout={layout} />
+        {activeTab === '3d' && <Scene3D layout={layout} />}
+        {activeTab === 'pascal' && (
+          <Suspense
+            fallback={
+              <div className="w-full h-full flex items-center justify-center bg-slate-50">
+                <p className="text-sm text-slate-500">Loading Pascal renderer…</p>
+              </div>
+            }
+          >
+            <PascalScene3D layout={layout} />
+          </Suspense>
         )}
+        {activeTab === '2d' && <FloorPlan2D layout={layout} />}
       </div>
     </section>
   );

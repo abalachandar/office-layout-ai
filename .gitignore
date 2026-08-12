@@ -26,3 +26,4 @@ frontend/scripts/.validate.bundle.mjs
 # Uploads / generated artifacts
 backend/uploads/
 *.log
+frontend/scripts/.smoke.bundle.mjs
