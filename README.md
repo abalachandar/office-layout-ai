@@ -135,6 +135,21 @@ office-layout-ai/
 
 ## Getting Started
 
+### Quick start
+
+```bash
+./start.sh
+```
+
+Starts the FastAPI backend and the Vite frontend together, creating the
+virtualenv and installing dependencies on first run. Open
+<http://localhost:5173>.
+
+**Both halves must run.** The frontend proxies `/api` to the backend on port
+8000; if only the frontend is running, Vite answers every API call with a bare
+500 and the whole UI appears broken. The app probes the backend on load and
+shows a banner when it is unreachable.
+
 ### Prerequisites
 
 - Python 3.10+

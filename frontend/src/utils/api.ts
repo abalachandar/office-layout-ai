@@ -3,6 +3,61 @@ import type { LayoutPreferences, LayoutResponse } from '../types';
 
 const api = axios.create({ baseURL: '/api' });
 
+/**
+ * Is the FastAPI backend up?
+ *
+ * The dev server proxies /api to localhost:8000. When nothing is listening
+ * there, Vite answers with an opaque 500 — which looks identical to a real
+ * server error and makes every button in the app appear broken. Checking
+ * explicitly lets the UI say "start the backend" instead.
+ */
+export async function checkBackend(): Promise<boolean> {
+  try {
+    const res = await api.get('/health', { timeout: 4000 });
+    return res.data?.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export const BACKEND_DOWN_MESSAGE =
+  'Cannot reach the backend API. Start it in a second terminal:  ' +
+  'cd backend && source venv/bin/activate && uvicorn app.main:app --port 8000';
+
+/** Turn an axios failure into something a human can act on. */
+export function describeApiError(err: unknown): string {
+  const e = err as {
+    code?: string;
+    message?: string;
+    response?: { status?: number; data?: { detail?: unknown } };
+  };
+
+  // No response at all — connection refused, DNS, CORS.
+  if (!e?.response) return BACKEND_DOWN_MESSAGE;
+
+  const { status, data } = e.response;
+  const detail = data?.detail;
+
+  // FastAPI's own errors always carry a `detail`, so prefer it.
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item: { msg?: string }) => item.msg)
+      .filter(Boolean)
+      .join('; ');
+    if (msgs) return msgs;
+  } else if (typeof detail === 'string') {
+    return detail;
+  }
+
+  // A 5xx with no `detail` body is almost always the dev proxy failing to
+  // reach uvicorn rather than a real application error — Vite answers a dead
+  // upstream with a bare 500, which is exactly what "all the buttons are
+  // broken" looks like from the browser.
+  if (status && status >= 500) return BACKEND_DOWN_MESSAGE;
+
+  return e.message || `Request failed with status ${status}`;
+}
+
 export async function uploadDXF(
   file: File,
   prefs: LayoutPreferences,

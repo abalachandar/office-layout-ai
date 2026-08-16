@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { GeneratedLayout, LayoutPreferences, LayoutResponse } from './types';
 import Header from './components/Header';
 import Hero from './components/Hero';
@@ -8,7 +9,13 @@ import LayoutGallery from './components/LayoutGallery';
 import LayoutDetail from './components/LayoutDetail';
 import MEPReport from './components/MEPReport';
 import Footer from './components/Footer';
-import { uploadDXF, generateDemo } from './utils/api';
+import {
+  uploadDXF,
+  generateDemo,
+  checkBackend,
+  describeApiError,
+  BACKEND_DOWN_MESSAGE,
+} from './utils/api';
 
 const DEFAULT_PREFS: LayoutPreferences = {
   headcount: 50,
@@ -37,6 +44,17 @@ export default function App() {
   const [selectedLayout, setSelectedLayout] = useState<GeneratedLayout | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [backendUp, setBackendUp] = useState<boolean | null>(null);
+
+  // Probe the API on load. Without this, a stopped backend just makes every
+  // button fail with an opaque 500.
+  const probeBackend = useCallback(async () => {
+    setBackendUp(await checkBackend());
+  }, []);
+
+  useEffect(() => {
+    void probeBackend();
+  }, [probeBackend]);
 
   const handleFileSelect = (f: File) => {
     setFile(f);
@@ -56,15 +74,13 @@ export default function App() {
       }
       setResponse(data);
       setView('gallery');
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      if (Array.isArray(detail)) {
-        setError(detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ') || 'Upload failed');
-      } else if (typeof detail === 'string') {
-        setError(detail);
-      } else {
-        setError(err.message || 'Generation failed');
-      }
+    } catch (err: unknown) {
+      // Re-probe before choosing wording: a dead backend and a genuine server
+      // error both arrive as a 500 through the dev proxy, and only the probe
+      // can tell them apart.
+      const up = await checkBackend();
+      setBackendUp(up);
+      setError(up ? describeApiError(err) : BACKEND_DOWN_MESSAGE);
     } finally {
       setLoading(false);
     }
@@ -100,6 +116,31 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header onReset={handleReset} showBack={view !== 'home'} onBack={handleBack} />
+
+      {backendUp === false && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
+          <div className="max-w-7xl mx-auto flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-amber-900">
+                Backend not running — nothing will generate until it is
+              </p>
+              <p className="mt-1 text-sm text-amber-800">
+                Start it in a second terminal:
+              </p>
+              <code className="mt-1.5 block text-xs bg-amber-100 text-amber-900 rounded px-2 py-1.5 overflow-x-auto">
+                cd backend &amp;&amp; source venv/bin/activate &amp;&amp; uvicorn app.main:app --port 8000
+              </code>
+            </div>
+            <button
+              onClick={() => void probeBackend()}
+              className="flex-shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium bg-amber-600 text-white hover:bg-amber-700 transition-colors"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1">
         {view === 'home' && (

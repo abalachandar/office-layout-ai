@@ -32,6 +32,17 @@ router = APIRouter()
 _projects: dict[str, dict] = {}
 
 
+@router.get("/health")
+async def api_health():
+    """
+    Health check reachable through the frontend's /api proxy.
+
+    The app-level /health lives outside /api, so Vite never proxies it and the
+    frontend cannot use it to tell "backend is down" apart from a real error.
+    """
+    return {"status": "ok", "service": "office-layout-ai"}
+
+
 @router.post("/upload-dxf", response_model=LayoutResponse)
 async def upload_dxf(
     file: UploadFile = File(...),
