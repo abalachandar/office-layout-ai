@@ -44,12 +44,50 @@ Inspired by [laiout.co](https://laiout.co/).
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | React 18 + TypeScript + Vite |
-| 3D Engine | Three.js via @react-three/fiber + @react-three/drei |
+| Frontend | React 19 + TypeScript + Vite |
+| 3D Engine | Three.js 0.185 via @react-three/fiber 9 + @react-three/drei 10 |
+| Alt. 3D Engine | [Pascal editor](https://github.com/pascalorg/editor) (`@pascal-app/viewer`, WebGPU) |
 | Styling | Tailwind CSS |
 | Backend | Python FastAPI |
 | DXF Parsing | ezdxf |
 | Geometry | Shapely, NumPy, SciPy |
+
+## Pascal Editor Integration
+
+Layouts can be rendered either by the built-in `Scene3D` or by the
+[Pascal editor](https://github.com/pascalorg/editor)'s 3D runtime. The layout
+detail view exposes both as tabs.
+
+`frontend/src/utils/pascalConverter.ts` converts a `GeneratedLayout` into a
+Pascal scene graph — synthesising the `Site → Building → Level` hierarchy Pascal
+requires, generating a floor `Slab` from the plan boundary, and emitting `Wall`
+and `Zone` nodes.
+
+Two things to know if you work on it:
+
+- **Coordinate systems differ.** This project is Z-up (DXF/AutoCAD convention);
+  Pascal is Y-up (three.js). The transform negates the second plan axis —
+  `(x, y, z) → [x, z, -y]` — to preserve handedness. Mapping `+Y → +Z` instead
+  yields a scene that passes every schema check but is mirrored.
+- **Furniture is not yet converted.** Pascal's `ItemNode` requires a GLB asset
+  per furniture type; the 18 `FurnitureType` values have no counterparts yet, so
+  the Pascal view shows walls and zones only.
+
+Pascal renders via WebGPU, so its tab requires a browser that exposes
+`navigator.gpu` (current Chrome or Edge).
+
+### Verification
+
+```bash
+cd frontend
+npm run validate:pascal   # converter output vs Pascal's Zod schemas + geometry assertions
+npm run smoke:pascal      # loads the node registry and pushes scenes through Pascal's real store
+```
+
+`validate:pascal` checks schema conformance, referential integrity, the axis
+flip, polygon winding, area preservation and determinism across every fixture in
+`frontend/scripts/fixtures/` — all of which are genuine backend output rather
+than hand-written JSON.
 
 ## Project Structure
 
@@ -76,15 +114,23 @@ office-layout-ai/
 │   │   │   ├── PreferencesPanel.tsx# Layout configuration UI
 │   │   │   ├── LayoutGallery.tsx   # Layout cards with mini previews
 │   │   │   ├── LayoutDetail.tsx    # Detail view with 3D/2D toggle
-│   │   │   ├── Scene3D.tsx         # Three.js 3D scene
+│   │   │   ├── Scene3D.tsx         # Built-in Three.js 3D scene
+│   │   │   ├── PascalScene3D.tsx   # Pascal editor viewer
 │   │   │   ├── MEPReport.tsx       # MEP analysis dashboard
 │   │   │   └── Footer.tsx
 │   │   ├── types/index.ts          # TypeScript type definitions
-│   │   └── utils/api.ts            # API client
+│   │   └── utils/
+│   │       ├── api.ts              # API client
+│   │       └── pascalConverter.ts  # GeneratedLayout → Pascal scene graph
+│   ├── scripts/
+│   │   ├── validate-pascal-scene.ts# Schema + geometry validation
+│   │   ├── smoke-pascal-store.ts   # Pascal runtime smoke test
+│   │   └── fixtures/               # Real backend output used as test data
 │   ├── package.json
 │   └── tailwind.config.js
 └── sample-files/
-    └── sample_office.dxf           # Example DXF for testing
+    ├── sample_office.dxf           # Synthetic example DXF
+    └── 02 Ascendas Bengalore-3F.dxf# Real-world Revit export (regression case)
 ```
 
 ## Getting Started
@@ -178,5 +224,21 @@ The parser recognises these layer naming patterns:
 | Columns | `column`, `s-column`, `pillar` |
 | HVAC | `hvac`, `m-hvac`, `duct`, `ventilation` |
 | Electrical | `electrical`, `e-power`, `e-light`, `power`, `data` |
-| Plumbing | `plumbing`, `p-water`, `drainage` |
-| Fire | `fire`, `fire-exit`, `sprinkler` |
+| Plumbing | `plumbing`, `p-water`, `drainage`, `sanitary` |
+| Fire | `fire`, `fire-exit`, `sprinkler`, `smoke detector` |
+
+Real BIM exports rarely follow AIA naming, so the parser also handles common
+Revit conventions — walls named `Partition`, windows named `Glass` — and
+classifies specific suffixes before general ones, so
+`20 02 Partition - Door Segment` is read as a door rather than a wall.
+
+### Units and coordinates
+
+Drawing units are read from the `$INSUNITS` header and converted to metres; a
+millimetre file is otherwise interpreted 1000× too large. Files reporting
+unitless fall back to inferring scale from the drawing's extent.
+
+The plan boundary uses percentile-based outlier rejection. Real CAD files park
+title blocks and legends far from the building — a single stray entity would
+otherwise stretch the bounding box by orders of magnitude — and annotation
+layers are excluded from the boundary entirely.
