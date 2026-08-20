@@ -64,6 +64,18 @@ if [[ ! -d node_modules ]]; then
   npm install
 fi
 
+# Vite needs platform-specific native binaries for rollup and esbuild. npm has a
+# long-standing bug where these optional dependencies are not reinstalled if the
+# lockfile believes they are already present, which leaves vite unable to start
+# with "Cannot find module @rollup/rollup-<platform>". The only reliable fix is
+# a clean reinstall, so detect it and do that automatically.
+if ! node -e "require('rollup')" >/dev/null 2>&1 \
+   || ! node -e "require('esbuild')" >/dev/null 2>&1; then
+  echo "Native build binaries are missing or mismatched — reinstalling..."
+  rm -rf node_modules package-lock.json
+  npm install
+fi
+
 echo "Starting frontend on http://localhost:$FRONTEND_PORT"
 npm run dev -- --port "$FRONTEND_PORT" &
 FRONTEND_PID=$!
