@@ -1,12 +1,31 @@
 import { Building2, ArrowLeft } from 'lucide-react';
 
+export type NavTarget = 'upload' | '3d' | 'mep';
+
 interface Props {
   onReset: () => void;
   showBack: boolean;
   onBack: () => void;
+  onNavigate: (target: NavTarget) => void;
+  /** 3D preview and MEP analysis need generated results to navigate to. */
+  hasResults: boolean;
 }
 
-export default function Header({ onReset, showBack, onBack }: Props) {
+export default function Header({
+  onReset,
+  showBack,
+  onBack,
+  onNavigate,
+  hasResults,
+}: Props) {
+  // These were static <span> labels — they looked like navigation but did
+  // nothing, so the only route back to the upload screen was the logo.
+  const items: { target: NavTarget; label: string; enabled: boolean }[] = [
+    { target: 'upload', label: 'DXF Upload', enabled: true },
+    { target: '3d', label: '3D Preview', enabled: hasResults },
+    { target: 'mep', label: 'MEP Analysis', enabled: hasResults },
+  ];
+
   return (
     <header className="sticky top-0 z-50 glass">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
@@ -33,16 +52,23 @@ export default function Header({ onReset, showBack, onBack }: Props) {
             </div>
           </button>
         </div>
-        <nav className="hidden sm:flex items-center gap-6 text-sm font-medium text-gray-500">
-          <span className="hover:text-gray-900 cursor-default transition-colors">
-            DXF Upload
-          </span>
-          <span className="hover:text-gray-900 cursor-default transition-colors">
-            3D Preview
-          </span>
-          <span className="hover:text-gray-900 cursor-default transition-colors">
-            MEP Analysis
-          </span>
+
+        <nav className="hidden sm:flex items-center gap-6 text-sm font-medium">
+          {items.map(({ target, label, enabled }) => (
+            <button
+              key={target}
+              onClick={() => enabled && onNavigate(target)}
+              disabled={!enabled}
+              title={enabled ? undefined : 'Generate a layout first'}
+              className={
+                enabled
+                  ? 'text-gray-500 hover:text-gray-900 transition-colors cursor-pointer'
+                  : 'text-gray-300 cursor-not-allowed'
+              }
+            >
+              {label}
+            </button>
+          ))}
         </nav>
       </div>
     </header>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { GeneratedLayout, LayoutPreferences, LayoutResponse } from './types';
-import Header from './components/Header';
+import Header, { type NavTarget } from './components/Header';
 import Hero from './components/Hero';
 import UploadPanel from './components/UploadPanel';
 import PreferencesPanel from './components/PreferencesPanel';
@@ -104,6 +104,24 @@ export default function App() {
     else setView('home');
   };
 
+  const handleNavigate = (target: NavTarget) => {
+    if (target === 'upload') {
+      // Back to the upload screen, clearing any previously chosen file so the
+      // picker starts fresh.
+      setFile(null);
+      setSelectedLayout(null);
+      setError(null);
+      setView('home');
+      return;
+    }
+    if (!response) return;
+    if (target === '3d') {
+      setView(selectedLayout ? 'detail' : 'gallery');
+    } else if (target === 'mep') {
+      setView('mep');
+    }
+  };
+
   const handleReset = () => {
     setView('home');
     setFile(null);
@@ -115,7 +133,13 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <Header onReset={handleReset} showBack={view !== 'home'} onBack={handleBack} />
+      <Header
+        onReset={handleReset}
+        showBack={view !== 'home'}
+        onBack={handleBack}
+        onNavigate={handleNavigate}
+        hasResults={response !== null}
+      />
 
       {backendUp === false && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
