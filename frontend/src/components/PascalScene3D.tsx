@@ -10,7 +10,7 @@
  * converted because Pascal's ItemNode requires a GLB asset per furniture type.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { loadPlugin, useScene } from '@pascal-app/core';
 import { builtinPlugin } from '@pascal-app/nodes';
 import { Viewer } from '@pascal-app/viewer';
@@ -20,6 +20,49 @@ import type { GeneratedLayout } from '../types';
 
 interface Props {
   layout: GeneratedLayout;
+}
+
+/**
+ * Pascal's renderer runs a lot of WebGPU setup during render. Without a
+ * boundary, any failure in there propagates up and unmounts the entire app —
+ * the user sees a white page and has to reload. Contain it here so a broken
+ * viewer costs the tab, not the session, and show the error rather than
+ * swallowing it.
+ */
+class ViewerErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[PascalScene3D] viewer crashed:', error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="w-full h-full flex items-center justify-center bg-slate-50">
+          <div className="max-w-lg px-6 text-center">
+            <p className="text-sm font-medium text-slate-700">
+              Pascal viewer failed to render
+            </p>
+            <p className="mt-2 text-sm text-slate-500">
+              The rest of the app is unaffected — use the 3D View tab.
+            </p>
+            <pre className="mt-4 text-left text-xs bg-slate-100 text-slate-700 rounded-lg p-3 overflow-auto max-h-48 whitespace-pre-wrap">
+              {this.state.error.message}
+            </pre>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 /**
@@ -107,7 +150,9 @@ export default function PascalScene3D({ layout }: Props) {
         </div>
       )}
 
-      <Viewer />
+      <ViewerErrorBoundary>
+        <Viewer />
+      </ViewerErrorBoundary>
 
       <div className="absolute bottom-3 left-3 z-10 rounded-md bg-white/85 backdrop-blur px-3 py-2 text-xs text-slate-600 shadow-sm">
         <span className="font-medium text-slate-800">Pascal viewer</span>
