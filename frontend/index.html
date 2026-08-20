@@ -11,6 +11,15 @@
   </head>
   <body>
     <div id="root"></div>
+    <!--
+      Pascal's packages (@pascal-app/editor, pulled in by @pascal-app/nodes)
+      reference Node's `process` global, which does not exist in a browser.
+      Without this the Pascal tab dies with "process is not defined" and takes
+      the React tree with it. Must run before any module script.
+    -->
+    <script>
+      window.process = window.process || { env: {} };
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
