@@ -6,14 +6,21 @@ import {
   Leaf,
   Eye,
   Activity,
+  FileType,
+  Maximize2,
+  Columns3,
+  PanelsTopLeft,
+  Ruler,
 } from 'lucide-react';
-import type { GeneratedLayout } from '../types';
+import type { FloorPlan, GeneratedLayout } from '../types';
 
 interface Props {
   layouts: GeneratedLayout[];
   onSelect: (l: GeneratedLayout) => void;
   onViewMep: () => void;
   projectId: string;
+  floorPlan?: FloorPlan;
+  fileName?: string;
 }
 
 const ZONE_ICONS: Record<string, string> = {
@@ -29,9 +36,17 @@ const ZONE_ICONS: Record<string, string> = {
   wellness_room: '🧘',
 };
 
-export default function LayoutGallery({ layouts, onSelect, onViewMep }: Props) {
+export default function LayoutGallery({
+  layouts,
+  onSelect,
+  onViewMep,
+  floorPlan,
+  fileName,
+}: Props) {
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+      {floorPlan && <ParseSummary fp={floorPlan} fileName={fileName} />}
+
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-10 gap-4">
         <div>
           <h2 className="text-3xl font-bold text-gray-900">Generated Layouts</h2>
@@ -55,6 +70,82 @@ export default function LayoutGallery({ layouts, onSelect, onViewMep }: Props) {
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * What the parser actually pulled out of the DXF.
+ *
+ * Without this the app jumps straight from "upload" to "here are your
+ * layouts" and the parsing step — the part that does the real work — is
+ * invisible.
+ */
+function ParseSummary({ fp, fileName }: { fp: FloorPlan; fileName?: string }) {
+  const width = fp.boundary.max_point.x - fp.boundary.min_point.x;
+  const height = fp.boundary.max_point.y - fp.boundary.min_point.y;
+
+  const items = [
+    { icon: PanelsTopLeft, label: 'Walls', value: fp.walls.length },
+    { icon: DoorOpen, label: 'Doors', value: fp.doors.length },
+    { icon: Maximize2, label: 'Windows', value: fp.windows.length },
+    { icon: Columns3, label: 'Columns', value: fp.columns.length },
+  ];
+
+  const exteriorWalls = fp.walls.filter((w) => w.is_exterior).length;
+
+  return (
+    <div className="mb-10 rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+      <div className="flex items-center gap-2 px-5 py-3 border-b border-gray-100 bg-gray-50">
+        <FileType className="w-4 h-4 text-primary-600" />
+        <span className="text-sm font-semibold text-gray-900">
+          Parsed from {fileName ?? 'floor plan'}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-x divide-y sm:divide-y-0 divide-gray-100">
+        {items.map(({ icon: Icon, label, value }) => (
+          <div key={label} className="px-5 py-4">
+            <div className="flex items-center gap-1.5 text-gray-400">
+              <Icon className="w-3.5 h-3.5" />
+              <span className="text-xs font-medium uppercase tracking-wide">{label}</span>
+            </div>
+            <p className="mt-1 text-2xl font-bold text-gray-900">{value}</p>
+          </div>
+        ))}
+
+        <div className="px-5 py-4">
+          <div className="flex items-center gap-1.5 text-gray-400">
+            <Ruler className="w-3.5 h-3.5" />
+            <span className="text-xs font-medium uppercase tracking-wide">Plate</span>
+          </div>
+          <p className="mt-1 text-2xl font-bold text-gray-900">
+            {width.toFixed(1)}
+            <span className="text-base font-medium text-gray-400"> × </span>
+            {height.toFixed(1)}
+            <span className="text-base font-medium text-gray-400"> m</span>
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <div className="flex items-center gap-1.5 text-gray-400">
+            <Gauge className="w-3.5 h-3.5" />
+            <span className="text-xs font-medium uppercase tracking-wide">Area</span>
+          </div>
+          <p className="mt-1 text-2xl font-bold text-gray-900">
+            {Math.round(fp.total_area).toLocaleString()}
+            <span className="text-base font-medium text-gray-400"> m²</span>
+          </p>
+        </div>
+      </div>
+
+      <div className="px-5 py-2.5 border-t border-gray-100 bg-gray-50 text-xs text-gray-500">
+        {exteriorWalls} exterior / {fp.walls.length - exteriorWalls} interior walls
+        <span className="mx-2 text-gray-300">·</span>
+        units normalised to {fp.unit ?? 'meters'}
+        <span className="mx-2 text-gray-300">·</span>
+        floor height {(fp.floor_height ?? 3).toFixed(1)} m
+      </div>
+    </div>
   );
 }
 

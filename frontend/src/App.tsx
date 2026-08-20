@@ -167,6 +167,8 @@ export default function App() {
             onSelect={handleSelectLayout}
             onViewMep={() => setView('mep')}
             projectId={response.project_id}
+            floorPlan={response.floor_plan}
+            fileName={file?.name}
           />
         )}
 
