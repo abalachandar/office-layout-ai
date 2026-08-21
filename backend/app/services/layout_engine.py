@@ -110,11 +110,112 @@ def _sq_m_per_person(density: str) -> float:
 class LayoutEngine:
     """Generates multiple layout variants given a floor plan and preferences."""
 
+    # Grid cell size, in metres, for the interior-wall spatial index. A real
+    # floor plan carries well over a thousand wall segments; testing every
+    # candidate rectangle against all of them is too slow, so walls are bucketed
+    # and only nearby ones are checked.
+    _WALL_GRID_CELL = 5.0
+
+    # How far a zone may overlap a wall before it counts as a collision. Rooms
+    # legitimately abut their walls; what we are trying to prevent is a wall
+    # running *through* a zone.
+    _WALL_TOLERANCE = 0.25
+
     def __init__(self, floor_plan: FloorPlan, preferences: LayoutPreferences):
         self.fp = floor_plan
         self.prefs = preferences
         self.palette = STYLE_PALETTES.get(preferences.design_style, STYLE_PALETTES[DesignStyle.MODERN])
         self._rng = random.Random()
+        self._wall_grid = self._build_wall_index()
+
+    # ------------------------------------------------------------------
+    # Interior wall awareness
+    # ------------------------------------------------------------------
+
+    def _build_wall_index(self) -> dict[tuple[int, int], list[BoundingBox]]:
+        """
+        Bucket interior wall footprints into a uniform grid.
+
+        Placement previously considered only the floor plate's bounding
+        rectangle, so on a real plan — the Ascendas export has 1,378 walls —
+        roughly a third of all furniture ended up embedded inside walls. The
+        engine now treats walls as obstacles, which needs to be cheap because
+        placement tries hundreds of candidates per zone.
+
+        Exterior walls are excluded: they form the envelope, zones are already
+        inset from it by a margin, and treating them as obstacles would
+        over-constrain narrow plates.
+        """
+        grid: dict[tuple[int, int], list[BoundingBox]] = {}
+        cell = self._WALL_GRID_CELL
+
+        for wall in self.fp.walls:
+            if wall.is_exterior:
+                continue
+            half = max(wall.thickness, 0.05) / 2
+            box = BoundingBox(
+                min_point=Point2D(
+                    x=min(wall.start.x, wall.end.x) - half,
+                    y=min(wall.start.y, wall.end.y) - half,
+                ),
+                max_point=Point2D(
+                    x=max(wall.start.x, wall.end.x) + half,
+                    y=max(wall.start.y, wall.end.y) + half,
+                ),
+            )
+            for cx in range(int(box.min_point.x // cell), int(box.max_point.x // cell) + 1):
+                for cy in range(int(box.min_point.y // cell), int(box.max_point.y // cell) + 1):
+                    grid.setdefault((cx, cy), []).append(box)
+
+        return grid
+
+    def _hits_wall(self, rect: BoundingBox) -> bool:
+        """Does an interior wall pass through this rectangle?"""
+        if not self._wall_grid:
+            return False
+
+        tol = self._WALL_TOLERANCE
+        # Shrink before testing so a zone may sit flush against a wall.
+        inner = BoundingBox(
+            min_point=Point2D(x=rect.min_point.x + tol, y=rect.min_point.y + tol),
+            max_point=Point2D(x=rect.max_point.x - tol, y=rect.max_point.y - tol),
+        )
+        if inner.width <= 0 or inner.height <= 0:
+            return False
+
+        cell = self._WALL_GRID_CELL
+        seen: set[int] = set()
+        for cx in range(int(inner.min_point.x // cell), int(inner.max_point.x // cell) + 1):
+            for cy in range(int(inner.min_point.y // cell), int(inner.max_point.y // cell) + 1):
+                for box in self._wall_grid.get((cx, cy), ()):
+                    if id(box) in seen:
+                        continue
+                    seen.add(id(box))
+                    if self._overlaps(inner, box):
+                        return True
+        return False
+
+    def _blocked(self, candidate: BoundingBox, allocated: list[BoundingBox]) -> bool:
+        """A placement is blocked by an existing zone or by an interior wall."""
+        return self._overlaps_any(candidate, allocated) or self._hits_wall(candidate)
+
+    def _spot_is_free(
+        self, x: float, y: float, w: float, d: float,
+        allocated: list[BoundingBox],
+    ) -> bool:
+        """
+        Is this furniture footprint clear of every room and interior wall?
+
+        Open-plan desks were laid out on a grid across the work area with only
+        a boundary check, so any room already placed inside that span — meeting
+        rooms, the pantry, executive cabins — had desks rendered straight
+        through it. Roughly a third of the desks on a typical layout.
+        """
+        box = BoundingBox(
+            min_point=Point2D(x=x, y=y),
+            max_point=Point2D(x=x + w, y=y + d),
+        )
+        return not self._overlaps_any(box, allocated) and not self._hits_wall(box)
 
     def generate(self, count: int = 3, seed: Optional[int] = None) -> list[GeneratedLayout]:
         if seed is not None:
@@ -375,13 +476,19 @@ class LayoutEngine:
         cols = max(int(pod_w / desk_spacing_x), 1)
         rows = math.ceil(desk_count / cols)
         placed = 0
-        for row in range(rows):
+        # The pod rect is already clear of other zones, but the plan's own
+        # interior walls can still run through it, so each desk is tested.
+        for row in range(rows * 2):
             for col in range(cols):
                 if placed >= desk_count:
                     break
                 dx = rect.min_point.x + 0.3 + col * desk_spacing_x
                 dy = rect.min_point.y + 0.5 + row * desk_spacing_y
                 if dx + DESK_SIZE["width"] > rect.max_point.x or dy + DESK_SIZE["depth"] > rect.max_point.y:
+                    continue
+                if not self._spot_is_free(
+                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6, allocated
+                ):
                     continue
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.DESK,
@@ -463,28 +570,88 @@ class LayoutEngine:
                 min_point=Point2D(x=round(x, 2), y=round(y, 2)),
                 max_point=Point2D(x=round(x + req_w, 2), y=round(y + req_h, 2)),
             )
-            if not self._overlaps_any(candidate, allocated):
+            if not self._blocked(candidate, allocated):
                 return candidate
 
-        # Fallback: scan a grid to find any free spot
-        steps = 10
-        for row in range(steps):
-            for col in range(steps):
-                x = min_x + col * (max_x - min_x) / max(steps - 1, 1)
-                y = min_y + row * (max_y - min_y) / max(steps - 1, 1)
-                x = max(min_x, min(x, max_x))
-                y = max(min_y, min(y, max_y))
-                candidate = BoundingBox(
-                    min_point=Point2D(x=round(x, 2), y=round(y, 2)),
-                    max_point=Point2D(x=round(x + req_w, 2), y=round(y + req_h, 2)),
-                )
-                if not self._overlaps_any(candidate, allocated):
-                    return candidate
+        # Fallback: scan a grid to find any free spot. Two passes — the first
+        # respects interior walls, the second ignores them. A zone clipping a
+        # wall is bad, but a zone landing on top of another zone is worse, so
+        # wall avoidance is the constraint we relax first on a tight plan.
+        steps = 14
+        for respect_walls in (True, False):
+            for row in range(steps):
+                for col in range(steps):
+                    x = min_x + col * (max_x - min_x) / max(steps - 1, 1)
+                    y = min_y + row * (max_y - min_y) / max(steps - 1, 1)
+                    x = max(min_x, min(x, max_x))
+                    y = max(min_y, min(y, max_y))
+                    candidate = BoundingBox(
+                        min_point=Point2D(x=round(x, 2), y=round(y, 2)),
+                        max_point=Point2D(x=round(x + req_w, 2), y=round(y + req_h, 2)),
+                    )
+                    blocked = (
+                        self._blocked(candidate, allocated)
+                        if respect_walls
+                        else self._overlaps_any(candidate, allocated)
+                    )
+                    if not blocked:
+                        return candidate
 
         # Last resort: place at origin (will overlap, but at least stays in bounds)
         return BoundingBox(
             min_point=Point2D(x=min_x, y=min_y),
             max_point=Point2D(x=min_x + req_w, y=min_y + req_h),
+        )
+
+    def _anchored_rect(
+        self, anchor: Point2D, req_w: float, req_h: float,
+        bx, by, bw, bh, margin,
+        allocated: list[BoundingBox], prefer_edge: str,
+    ) -> BoundingBox:
+        """
+        Place a zone on an MEP fixture, but not on top of something else.
+
+        The pantry wants to sit on plumbing and the server room on an
+        electrical panel. Both used to be positioned from the fixture alone,
+        consulting neither the already-allocated zones nor the walls — so they
+        happily landed on top of a neighbouring room.
+
+        We try the fixture first, then nudge along each axis to keep the zone
+        near its service, and only fall back to generic placement if the whole
+        neighbourhood is taken.
+        """
+        base = self._clamp_rect(
+            BoundingBox(
+                min_point=Point2D(x=anchor.x - req_w / 2, y=anchor.y - req_h / 2),
+                max_point=Point2D(x=anchor.x + req_w / 2, y=anchor.y + req_h / 2),
+            ),
+            bx, by, bw, bh, margin,
+        )
+        if not self._blocked(base, allocated):
+            return base
+
+        # Spiral outwards from the fixture in half-zone steps before giving up.
+        step_w, step_h = max(req_w * 0.5, 0.5), max(req_h * 0.5, 0.5)
+        for ring in range(1, 7):
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+                shifted = self._clamp_rect(
+                    BoundingBox(
+                        min_point=Point2D(
+                            x=base.min_point.x + dx * step_w * ring,
+                            y=base.min_point.y + dy * step_h * ring,
+                        ),
+                        max_point=Point2D(
+                            x=base.max_point.x + dx * step_w * ring,
+                            y=base.max_point.y + dy * step_h * ring,
+                        ),
+                    ),
+                    bx, by, bw, bh, margin,
+                )
+                if not self._blocked(shifted, allocated):
+                    return shifted
+
+        return self._find_free_rect(
+            bx, by, bw, bh, margin, allocated, req_w, req_h, prefer_edge=prefer_edge
         )
 
     @staticmethod
@@ -638,13 +805,9 @@ class LayoutEngine:
         prefer = "left" if strategy in ("perimeter_focused", "executive_wing") else "top"
 
         if self.fp.mep.plumbing_points:
-            pp = self.fp.mep.plumbing_points[0]
-            rect = self._clamp_rect(
-                BoundingBox(
-                    min_point=Point2D(x=pp.x - pw / 2, y=pp.y - ph / 2),
-                    max_point=Point2D(x=pp.x + pw / 2, y=pp.y + ph / 2),
-                ),
-                bx, by, bw, bh, margin,
+            rect = self._anchored_rect(
+                self.fp.mep.plumbing_points[0], pw, ph,
+                bx, by, bw, bh, margin, allocated, prefer,
             )
         else:
             rect = self._find_free_rect(bx, by, bw, bh, margin, allocated, pw, ph, prefer_edge=prefer)
@@ -744,13 +907,9 @@ class LayoutEngine:
         sw, sh = 3.0, 3.0
         prefer = "right"
         if self.fp.mep.electrical_panels:
-            ep = self.fp.mep.electrical_panels[0]
-            rect = self._clamp_rect(
-                BoundingBox(
-                    min_point=Point2D(x=ep.x - sw / 2, y=ep.y - sh / 2),
-                    max_point=Point2D(x=ep.x + sw / 2, y=ep.y + sh / 2),
-                ),
-                bx, by, bw, bh, margin,
+            rect = self._anchored_rect(
+                self.fp.mep.electrical_panels[0], sw, sh,
+                bx, by, bw, bh, margin, allocated, prefer,
             )
         else:
             rect = self._find_free_rect(bx, by, bw, bh, margin, allocated, sw, sh, prefer_edge=prefer)
@@ -875,33 +1034,16 @@ class LayoutEngine:
         max_x = bx + bw - margin
         max_y = by + bh - margin
 
-        # Shrink the available region by pushing boundaries away from allocated zones
-        for alloc in allocated:
-            a_cx = (alloc.min_point.x + alloc.max_point.x) / 2
-            a_cy = (alloc.min_point.y + alloc.max_point.y) / 2
-            fp_cx = bx + bw / 2
-            fp_cy = by + bh / 2
-
-            # If the allocated zone is to the left of centre, push min_x right
-            if a_cx < fp_cx and alloc.max_point.x > min_x:
-                min_x = max(min_x, alloc.max_point.x + margin)
-            # If to the right of centre, push max_x left
-            if a_cx >= fp_cx and alloc.min_point.x < max_x:
-                max_x = min(max_x, alloc.min_point.x - margin)
-            # If below centre, push min_y up
-            if a_cy < fp_cy and alloc.max_point.y > min_y:
-                min_y = max(min_y, alloc.max_point.y + margin)
-            # If above centre, push max_y down
-            if a_cy >= fp_cy and alloc.min_point.y < max_y:
-                max_y = min(max_y, alloc.min_point.y - margin)
-
-        # Ensure we have at least some space
-        if max_x - min_x < 5:
-            min_x = bx + margin
-            max_x = bx + bw - margin
-        if max_y - min_y < 5:
-            min_y = by + margin
-            max_y = by + bh - margin
+        # The work area spans the whole plate and desks are filtered per-cell
+        # against rooms and walls by _spot_is_free.
+        #
+        # This used to shrink the region by pushing its edges away from every
+        # allocated zone, which is a poor approximation of "the space that is
+        # left": rooms in the middle of the plate collapsed the rectangle to
+        # nothing, so it reset to the full plate anyway and desks were placed
+        # straight through rooms. Where it did shrink, it discarded large
+        # usable areas and starved the desk count (50 requested, 32 placed).
+        # Per-cell occupancy testing is both more accurate and simpler.
 
         sqm_pp = _sq_m_per_person(self.prefs.density)
         target_desks = self.prefs.headcount
@@ -925,14 +1067,23 @@ class LayoutEngine:
         cols = max(int(zone_w / desk_spacing_x), 1)
         rows_needed = math.ceil(open_desks / cols)
 
+        # Scan beyond the nominal row count: cells that collide with a room or
+        # wall are skipped, so extra rows are needed to still reach the desk
+        # target. Capped by what actually fits in the rect.
+        max_rows = max(int((zone_h - 0.5) / desk_spacing_y), 1)
         placed = 0
-        for row in range(rows_needed):
+        for row in range(min(max(rows_needed * 3, rows_needed), max_rows)):
             for col in range(cols):
                 if placed >= open_desks:
                     break
                 dx = rect.min_point.x + 0.3 + col * desk_spacing_x
                 dy = rect.min_point.y + 0.5 + row * desk_spacing_y
                 if dx + DESK_SIZE["width"] > rect.max_point.x or dy + DESK_SIZE["depth"] > rect.max_point.y:
+                    continue
+                # Desk plus the chair tucked in behind it.
+                if not self._spot_is_free(
+                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6, allocated
+                ):
                     continue
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.DESK,
@@ -952,13 +1103,17 @@ class LayoutEngine:
         standing_start_y = rect.min_point.y + 0.5 + rows_needed * desk_spacing_y + 0.5
         standing_cols = max(int(zone_w / (STANDING_DESK_SIZE["width"] + 0.5)), 1)
         standing_rows = math.ceil(standing_desks / standing_cols) if standing_cols > 0 else 0
-        for row in range(standing_rows):
+        for row in range(standing_rows * 3):
             for col in range(standing_cols):
                 if standing_placed >= standing_desks:
                     break
                 dx = rect.min_point.x + 0.3 + col * (STANDING_DESK_SIZE["width"] + 0.5)
                 dy = standing_start_y + row * (STANDING_DESK_SIZE["depth"] + 0.8)
                 if dx + STANDING_DESK_SIZE["width"] > rect.max_point.x or dy + STANDING_DESK_SIZE["depth"] > rect.max_point.y:
+                    continue
+                if not self._spot_is_free(
+                    dx, dy, STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"], allocated
+                ):
                     continue
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.STANDING_DESK,
@@ -969,13 +1124,13 @@ class LayoutEngine:
                 standing_placed += 1
 
         for pi in range(min(4, int(zone_w / 3))):
+            px = rect.min_point.x + (pi + 1) * (zone_w / 5)
+            py = rect.max_point.y - 0.4
+            if not self._spot_is_free(px - 0.2, py - 0.2, 0.4, 0.4, allocated):
+                continue
             furniture.append(FurnitureItem(
                 furniture_type=FurnitureType.PLANT,
-                position=Point3D(
-                    x=rect.min_point.x + (pi + 1) * (zone_w / 5),
-                    y=rect.max_point.y - 0.4,
-                    z=0,
-                ),
+                position=Point3D(x=px, y=py, z=0),
                 width=0.4, depth=0.4, height=1.0,
                 color="#4CAF50",
             ))

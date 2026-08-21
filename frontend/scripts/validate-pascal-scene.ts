@@ -284,13 +284,110 @@ function checkGeometry(
     }
   }
 
+  // 7. Placement quality. These are properties of the layout engine rather
+  //    than the conversion, but they are what a viewer actually sees, and they
+  //    regressed silently before anyone was counting.
+  const quality = placementQuality(layout);
+
+  // Open-plan desks inside a meeting room, pantry or cabin are always wrong.
+  if (quality.furnitureInRooms > 0) {
+    fail(
+      `${quality.furnitureInRooms} open-plan items placed inside enclosed rooms`,
+    );
+  }
+  // Some wall clipping is tolerable on a dense real plan where zones cannot
+  // avoid every partition, but a jump means wall awareness has broken.
+  const wallRatio = quality.total ? quality.furnitureInWalls / quality.total : 0;
+  if (wallRatio > 0.15) {
+    fail(
+      `${quality.furnitureInWalls}/${quality.total} items intersect interior ` +
+        `walls (${(wallRatio * 100).toFixed(0)}%, budget 15%)`,
+    );
+  }
+
   if (failures === 0) {
     console.log(
       `  ✓ ${label}: geometry checks passed ` +
-        `(${items.length} furniture rendered, ${skipped} unmapped)`,
+        `(${items.length} furniture rendered, ${skipped} unmapped, ` +
+        `${quality.furnitureInWalls} in walls)`,
     );
   }
   return failures;
+}
+
+/**
+ * Furniture placement quality, measured on our own schema.
+ *
+ * Container zones (the open work area, corridors) legitimately span the whole
+ * plate and enclose the enclosed rooms, so overlap between a container and a
+ * room is expected — what matters is whether the *furniture* lands somewhere
+ * it should not.
+ */
+const CONTAINER_ZONES = new Set(['work_area', 'common_area', 'corridor', 'lobby']);
+
+function placementQuality(layout: GeneratedLayout) {
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+
+  const footprint = (f: {
+    position: { x: number; y: number };
+    rotation?: number;
+    width: number;
+    depth: number;
+  }) => {
+    const r = rad(f.rotation ?? 0);
+    const c = Math.abs(Math.cos(r));
+    const s = Math.abs(Math.sin(r));
+    const w = f.width * c + f.depth * s;
+    const d = f.width * s + f.depth * c;
+    return {
+      x0: f.position.x - w / 2,
+      x1: f.position.x + w / 2,
+      y0: f.position.y - d / 2,
+      y1: f.position.y + d / 2,
+    };
+  };
+
+  type Box = { x0: number; x1: number; y0: number; y1: number };
+  const hit = (a: Box, b: Box, tol: number) =>
+    Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > tol &&
+    Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > tol;
+
+  const rooms: Box[] = layout.zones
+    .filter((z) => !CONTAINER_ZONES.has(z.zone_type))
+    .map((z) => ({
+      x0: z.boundary.min_point.x,
+      x1: z.boundary.max_point.x,
+      y0: z.boundary.min_point.y,
+      y1: z.boundary.max_point.y,
+    }));
+
+  const walls: Box[] = layout.floor_plan.walls
+    .filter((w) => !w.is_exterior)
+    .map((w) => {
+      const t = Math.max(w.thickness ?? 0.15, 0.05) / 2;
+      return {
+        x0: Math.min(w.start.x, w.end.x) - t,
+        x1: Math.max(w.start.x, w.end.x) + t,
+        y0: Math.min(w.start.y, w.end.y) - t,
+        y1: Math.max(w.start.y, w.end.y) + t,
+      };
+    });
+
+  let total = 0;
+  let furnitureInWalls = 0;
+  let furnitureInRooms = 0;
+
+  for (const zone of layout.zones) {
+    const isContainer = CONTAINER_ZONES.has(zone.zone_type);
+    for (const f of zone.furniture ?? []) {
+      total++;
+      const box = footprint(f);
+      if (walls.some((w) => hit(box, w, 0.02))) furnitureInWalls++;
+      if (isContainer && rooms.some((r) => hit(box, r, 0.05))) furnitureInRooms++;
+    }
+  }
+
+  return { total, furnitureInWalls, furnitureInRooms };
 }
 
 const totalLayouts = fixtures.reduce((n, f) => n + f.layouts.length, 0);
