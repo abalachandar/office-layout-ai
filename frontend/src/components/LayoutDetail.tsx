@@ -148,7 +148,7 @@ export default function LayoutDetail({ layout, onBack }: Props) {
             }`}
           >
             <Box className="w-4 h-4" />
-            3D Editor
+            3D View
           </button>
           <button
             onClick={() => setActiveTab('2d')}
@@ -167,7 +167,7 @@ export default function LayoutDetail({ layout, onBack }: Props) {
           <Suspense
             fallback={
               <div className="w-full h-full flex items-center justify-center bg-slate-50">
-                <p className="text-sm text-slate-500">Loading 3D editor…</p>
+                <p className="text-sm text-slate-500">Loading 3D view…</p>
               </div>
             }
           >
