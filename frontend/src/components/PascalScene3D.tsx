@@ -31,6 +31,7 @@ import { Viewer, useViewer } from '@pascal-app/viewer';
 // internally, and mounting a second copy double-registers the mover.
 import { Grid, NodeArrowHandles, ToolManager, useEditor } from '@pascal-app/editor';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
+import { useThree } from '@react-three/fiber';
 import {
   Maximize2,
   Minus,
@@ -62,6 +63,46 @@ function ensurePluginLoaded(): Promise<unknown> {
 
 function webGpuSupported(): boolean {
   return typeof navigator !== 'undefined' && 'gpu' in navigator;
+}
+
+/**
+ * Can a WebGPU device actually be acquired?
+ *
+ * `'gpu' in navigator` only says the API exists. Plenty of machines expose it
+ * and then fail to return an adapter, at which point three falls back to
+ * WebGLRenderer — and Pascal's editing overlays, which build TSL node
+ * materials, cannot run there.
+ */
+async function webGpuUsable(): Promise<boolean> {
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } })
+    .gpu;
+  if (!gpu) return false;
+  try {
+    return Boolean(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reports which renderer Pascal actually ended up with.
+ *
+ * This is the decisive fact: the editing overlays throw inside useFrame on a
+ * WebGL context, and a throw there escapes React error boundaries entirely
+ * (it is outside the render phase), taking the whole app down. So the tools
+ * are only mounted once we have confirmed WebGPU is live — detection has to
+ * come before mounting, not after.
+ */
+function RendererProbe({ onDetect }: { onDetect: (isWebGPU: boolean, name: string) => void }) {
+  const gl = useThree((s) => s.gl) as unknown as {
+    isWebGPURenderer?: boolean;
+    constructor: { name: string };
+  };
+  useEffect(() => {
+    const name = gl?.constructor?.name ?? 'unknown';
+    onDetect(Boolean(gl?.isWebGPURenderer) || name.includes('WebGPU'), name);
+  }, [gl, onDetect]);
+  return null;
 }
 
 type ToolId = 'select' | 'wall' | 'zone';
@@ -146,6 +187,20 @@ export default function PascalScene3D({ layout, fallback }: Props) {
   const [activeTool, setActiveTool] = useState<ToolId>('select');
   const [reloadKey, setReloadKey] = useState(0);
   const [toolsFailed, setToolsFailed] = useState<string | null>(null);
+  // null = not yet determined. Tools mount only once this is true.
+  const [webGpuLive, setWebGpuLive] = useState<boolean | null>(null);
+  const [rendererName, setRendererName] = useState('');
+
+  const handleRendererDetected = useCallback((isWebGPU: boolean, name: string) => {
+    setRendererName(name);
+    setWebGpuLive(isWebGPU);
+    if (!isWebGPU) {
+      setToolsFailed(
+        `Pascal is running ${name}. Its editing tools build TSL node materials ` +
+          'that require the WebGPU renderer.',
+      );
+    }
+  }, []);
 
   const handleOverlayFailure = useCallback((error: Error) => {
     setToolsFailed(error.message);
@@ -224,6 +279,18 @@ export default function PascalScene3D({ layout, fallback }: Props) {
     }
 
     let cancelled = false;
+
+    void webGpuUsable().then((ok) => {
+      if (cancelled || ok) return;
+      // The API exists but no adapter came back, so three will fall back to
+      // WebGL and the editing overlays cannot run. Say so before the probe
+      // confirms it, so the palette never appears armed-but-doomed.
+      setWebGpuLive(false);
+      setToolsFailed(
+        'No WebGPU adapter available on this machine, so Pascal falls back to ' +
+          'WebGL. Viewing works; editing tools do not.',
+      );
+    });
 
     ensurePluginLoaded()
       .then(() => {
@@ -337,7 +404,7 @@ export default function PascalScene3D({ layout, fallback }: Props) {
 
       {/* Our chrome, driving Pascal's tools */}
       <div className="absolute top-4 right-4 z-10 flex flex-col gap-1 p-1 rounded-xl bg-white/85 backdrop-blur shadow-md">
-        {!toolsFailed && TOOLS.map(({ id, label, icon: Icon }) => (
+        {webGpuLive === true && !toolsFailed && TOOLS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => selectTool(id)}
@@ -357,7 +424,7 @@ export default function PascalScene3D({ layout, fallback }: Props) {
           </button>
         ))}
 
-        {!toolsFailed && <div className="h-px bg-gray-200 my-1" />}
+        {webGpuLive === true && !toolsFailed && <div className="h-px bg-gray-200 my-1" />}
 
         <button
           onClick={resetView}
@@ -409,11 +476,15 @@ export default function PascalScene3D({ layout, fallback }: Props) {
               again. These use TSL node materials and need the WebGPU
               renderer, hence the separate boundary: if they fail, the scene
               itself still draws. */}
-          <EditorOverlayBoundary onFail={handleOverlayFailure}>
-            <Grid />
-            <ToolManager />
-            <NodeArrowHandles />
-          </EditorOverlayBoundary>
+          <RendererProbe onDetect={handleRendererDetected} />
+
+          {webGpuLive === true && (
+            <EditorOverlayBoundary onFail={handleOverlayFailure}>
+              <Grid />
+              <ToolManager />
+              <NodeArrowHandles />
+            </EditorOverlayBoundary>
+          )}
         </Viewer>
       </ViewerErrorBoundary>
 
@@ -432,7 +503,9 @@ export default function PascalScene3D({ layout, fallback }: Props) {
         )}
         <span className="mx-2 text-slate-300">|</span>
         <span className="text-slate-400">
-          {summary(scene)} · edits are not saved yet
+          {summary(scene)}
+          {rendererName ? ` · ${rendererName}` : ''}
+          {webGpuLive === true ? ' · edits are not saved yet' : ' · view only'}
         </span>
       </div>
     </div>
