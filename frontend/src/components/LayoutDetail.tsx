@@ -9,7 +9,6 @@ import {
   Maximize2,
   LayoutGrid,
   Box,
-  Building2,
   ChevronRight,
 } from 'lucide-react';
 import type { GeneratedLayout, Zone } from '../types';
@@ -25,7 +24,7 @@ interface Props {
 }
 
 export default function LayoutDetail({ layout, onBack }: Props) {
-  const [activeTab, setActiveTab] = useState<'3d' | 'pascal' | '2d'>('3d');
+  const [activeTab, setActiveTab] = useState<'pascal' | '2d'>('pascal');
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
 
   return (
@@ -141,17 +140,6 @@ export default function LayoutDetail({ layout, onBack }: Props) {
         {/* Tab toggle */}
         <div className="absolute top-4 left-4 z-10 flex gap-1 p-1 rounded-xl bg-white/80 backdrop-blur shadow-md">
           <button
-            onClick={() => setActiveTab('3d')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all ${
-              activeTab === '3d'
-                ? 'bg-primary-600 text-white shadow'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <Box className="w-4 h-4" />
-            3D View
-          </button>
-          <button
             onClick={() => setActiveTab('pascal')}
             className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 transition-all ${
               activeTab === 'pascal'
@@ -159,8 +147,8 @@ export default function LayoutDetail({ layout, onBack }: Props) {
                 : 'text-gray-600 hover:text-gray-900'
             }`}
           >
-            <Building2 className="w-4 h-4" />
-            Pascal
+            <Box className="w-4 h-4" />
+            3D Editor
           </button>
           <button
             onClick={() => setActiveTab('2d')}
@@ -175,16 +163,18 @@ export default function LayoutDetail({ layout, onBack }: Props) {
           </button>
         </div>
 
-        {activeTab === '3d' && <Scene3D layout={layout} />}
         {activeTab === 'pascal' && (
           <Suspense
             fallback={
               <div className="w-full h-full flex items-center justify-center bg-slate-50">
-                <p className="text-sm text-slate-500">Loading Pascal renderer…</p>
+                <p className="text-sm text-slate-500">Loading 3D editor…</p>
               </div>
             }
           >
-            <PascalScene3D layout={layout} />
+            {/* Scene3D is kept as the fallback rather than a tab: it is the
+                only renderer that works without WebGPU, so if Pascal cannot
+                start at all the view degrades instead of going blank. */}
+            <PascalScene3D layout={layout} fallback={<Scene3D layout={layout} />} />
           </Suspense>
         )}
         {activeTab === '2d' && <FloorPlan2D layout={layout} />}

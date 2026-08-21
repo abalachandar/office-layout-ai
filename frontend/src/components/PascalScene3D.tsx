@@ -2,8 +2,8 @@
  * PascalScene3D — an editable 3D view of a generated layout, built on Pascal's
  * engine (https://github.com/pascalorg/editor).
  *
- * This mounts Pascal's own embed surface — Grid, ToolManager, NodeArrowHandles
- * and MoveTool — on top of a bare <Viewer>. That is the integration path
+ * This mounts Pascal's own embed surface — Grid, ToolManager and
+ * NodeArrowHandles — on top of a bare <Viewer>. That is the integration path
  * Pascal documents for hosts that want authentic selection handles and build
  * tools inside their own UI rather than Pascal's full editor shell. So it is
  * their geometry engine and their tools, with our chrome and our metrics.
@@ -27,13 +27,9 @@ import {
 import { loadPlugin, useScene } from '@pascal-app/core';
 import { builtinPlugin } from '@pascal-app/nodes';
 import { Viewer, useViewer } from '@pascal-app/viewer';
-import {
-  Grid,
-  MoveTool,
-  NodeArrowHandles,
-  ToolManager,
-  useEditor,
-} from '@pascal-app/editor';
+// NOTE: MoveTool is deliberately not imported. ToolManager renders it
+// internally, and mounting a second copy double-registers the mover.
+import { Grid, NodeArrowHandles, ToolManager, useEditor } from '@pascal-app/editor';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import {
   Maximize2,
@@ -49,6 +45,12 @@ import type { GeneratedLayout } from '../types';
 
 interface Props {
   layout: GeneratedLayout;
+  /**
+   * Rendered when Pascal cannot start at all (no WebGPU, or the viewer throws
+   * during render). Lets the single 3D tab degrade to the built-in renderer
+   * instead of showing an error where the model should be.
+   */
+  fallback?: ReactNode;
 }
 
 /** The built-in node registry is global; load it once before any Viewer mounts. */
@@ -76,7 +78,7 @@ const TOOLS: { id: ToolId; label: string; icon: typeof MousePointer2 }[] = [
  * reload. Contain it, and show the error instead of swallowing it.
  */
 class ViewerErrorBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; fallback?: ReactNode },
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null };
@@ -91,14 +93,12 @@ class ViewerErrorBoundary extends Component<
 
   render() {
     if (this.state.error) {
+      if (this.props.fallback) return this.props.fallback;
       return (
         <div className="w-full h-full flex items-center justify-center bg-slate-50">
           <div className="max-w-lg px-6 text-center">
             <p className="text-sm font-medium text-slate-700">
-              Pascal viewer failed to render
-            </p>
-            <p className="mt-2 text-sm text-slate-500">
-              The rest of the app is unaffected — use the 3D View tab.
+              3D editor failed to render
             </p>
             <pre className="mt-4 text-left text-xs bg-slate-100 text-slate-700 rounded-lg p-3 overflow-auto max-h-48 whitespace-pre-wrap">
               {this.state.error.message}
@@ -111,11 +111,53 @@ class ViewerErrorBoundary extends Component<
   }
 }
 
-export default function PascalScene3D({ layout }: Props) {
+/**
+ * Isolates Pascal's editing overlays from the scene itself.
+ *
+ * Grid and NodeArrowHandles build TSL node materials (`three/tsl`,
+ * `MeshBasicNodeMaterial` from `three/webgpu`), which only work under the
+ * WebGPU renderer. On a machine that falls back to WebGL they throw, and
+ * without this boundary they take the whole viewer with them — the scene
+ * renders fine on its own, so losing the tools should not cost the view.
+ */
+class EditorOverlayBoundary extends Component<
+  { children: ReactNode; onFail: (error: Error) => void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[PascalScene3D] editing tools unavailable:', error);
+    this.props.onFail(error);
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+export default function PascalScene3D({ layout, fallback }: Props) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
   const [activeTool, setActiveTool] = useState<ToolId>('select');
   const [reloadKey, setReloadKey] = useState(0);
+  const [toolsFailed, setToolsFailed] = useState<string | null>(null);
+
+  const handleOverlayFailure = useCallback((error: Error) => {
+    setToolsFailed(error.message);
+    // Fall back to plain viewing rather than leaving a dead tool armed.
+    try {
+      useEditor.getState().setTool(null);
+      useEditor.getState().setMode('select');
+    } catch {
+      /* store may be gone */
+    }
+    setActiveTool('select');
+  }, []);
 
   const scene = useMemo(
     () => layoutToPascalScene(layout),
@@ -247,10 +289,25 @@ export default function PascalScene3D({ layout }: Props) {
   }, []);
 
   if (status === 'error') {
+    // Degrade to the built-in renderer rather than showing an error panel
+    // where the model should be.
+    if (fallback) {
+      return (
+        <div className="relative w-full h-full">
+          {fallback}
+          <div className="absolute top-4 left-4 z-10 max-w-sm rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 shadow-sm">
+            <p className="text-xs font-medium text-amber-900">
+              Showing the built-in renderer
+            </p>
+            <p className="mt-0.5 text-xs text-amber-800">{message}</p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="w-full h-full flex items-center justify-center bg-slate-50">
         <div className="max-w-md text-center px-6">
-          <p className="text-sm font-medium text-slate-700">Pascal editor unavailable</p>
+          <p className="text-sm font-medium text-slate-700">3D editor unavailable</p>
           <p className="mt-2 text-sm text-slate-500">{message}</p>
         </div>
       </div>
@@ -267,9 +324,20 @@ export default function PascalScene3D({ layout }: Props) {
         </div>
       )}
 
+      {toolsFailed && (
+        <div className="absolute top-4 left-4 z-10 max-w-sm rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 shadow-sm">
+          <p className="text-xs font-medium text-amber-900">
+            Editing tools unavailable — view only
+          </p>
+          <p className="mt-0.5 text-xs text-amber-800">
+            Pascal’s tools need the WebGPU renderer. {toolsFailed}
+          </p>
+        </div>
+      )}
+
       {/* Our chrome, driving Pascal's tools */}
       <div className="absolute top-4 right-4 z-10 flex flex-col gap-1 p-1 rounded-xl bg-white/85 backdrop-blur shadow-md">
-        {TOOLS.map(({ id, label, icon: Icon }) => (
+        {!toolsFailed && TOOLS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => selectTool(id)}
@@ -289,7 +357,7 @@ export default function PascalScene3D({ layout }: Props) {
           </button>
         ))}
 
-        <div className="h-px bg-gray-200 my-1" />
+        {!toolsFailed && <div className="h-px bg-gray-200 my-1" />}
 
         <button
           onClick={resetView}
@@ -312,7 +380,7 @@ export default function PascalScene3D({ layout }: Props) {
         </button>
       </div>
 
-      <ViewerErrorBoundary>
+      <ViewerErrorBoundary fallback={fallback}>
         <Viewer renderContext="editor">
           {/* Ours: framing and navigation. */}
           <PerspectiveCamera
@@ -336,12 +404,16 @@ export default function PascalScene3D({ layout }: Props) {
 
           {/* Pascal's: the actual editing surface. Grid raycasts the pointer
               and emits the grid:move / grid:click events the build tools
-              consume — without it the tools mount but never track the
-              cursor. */}
-          <Grid />
-          <ToolManager />
-          <NodeArrowHandles />
-          <MoveTool />
+              consume — without it the tools mount but never track the cursor.
+              ToolManager renders MoveTool itself, so we must not mount it
+              again. These use TSL node materials and need the WebGPU
+              renderer, hence the separate boundary: if they fail, the scene
+              itself still draws. */}
+          <EditorOverlayBoundary onFail={handleOverlayFailure}>
+            <Grid />
+            <ToolManager />
+            <NodeArrowHandles />
+          </EditorOverlayBoundary>
         </Viewer>
       </ViewerErrorBoundary>
 
