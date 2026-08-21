@@ -11,10 +11,21 @@
  * network access.
  */
 
-import { Component, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { loadPlugin, useScene } from '@pascal-app/core';
 import { builtinPlugin } from '@pascal-app/nodes';
 import { Viewer } from '@pascal-app/viewer';
+import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
+import { Maximize2 } from 'lucide-react';
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 
 import { layoutToPascalScene, summarizeScene } from '../utils/pascalConverter';
 import type { GeneratedLayout } from '../types';
@@ -89,6 +100,44 @@ export default function PascalScene3D({ layout }: Props) {
   const scene = useMemo(() => layoutToPascalScene(layout), [layout]);
   const summary = useMemo(() => summarizeScene(scene), [scene]);
 
+  /**
+   * Framing for the whole building, in Pascal's coordinates.
+   *
+   * @pascal-app/viewer hardcodes its camera to [10, 10, 10] and mounts no
+   * controls at all — orbit/zoom live in @pascal-app/editor, which we cannot
+   * import without dragging its untyped source into the build. On a 40x25 m
+   * plate that fixed camera sits *inside* the building with no way out, so we
+   * supply our own camera and controls as Viewer children instead.
+   */
+  const framing = useMemo(() => {
+    const b = layout.floor_plan.boundary;
+    const width = b.max_point.x - b.min_point.x;
+    const depth = b.max_point.y - b.min_point.y;
+    const span = Math.max(width, depth, 1);
+    // Plan Y maps to Pascal -Z (see pascalConverter's handedness note).
+    const cx = (b.min_point.x + b.max_point.x) / 2;
+    const cz = -(b.min_point.y + b.max_point.y) / 2;
+    return {
+      target: [cx, 0, cz] as [number, number, number],
+      position: [cx + span * 0.7, span * 0.75, cz + span * 0.7] as [
+        number,
+        number,
+        number,
+      ],
+      span,
+    };
+  }, [layout]);
+
+  const controlsRef = useRef<OrbitControlsImpl | null>(null);
+
+  const resetView = useCallback(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    controls.object.position.set(...framing.position);
+    controls.target.set(...framing.target);
+    controls.update();
+  }, [framing]);
+
   useEffect(() => {
     if (!webGpuSupported()) {
       setStatus('error');
@@ -152,8 +201,39 @@ export default function PascalScene3D({ layout }: Props) {
       )}
 
       <ViewerErrorBoundary>
-        <Viewer />
+        <Viewer>
+          {/* Mounted as children so they land inside the viewer's canvas and
+              take over from its fixed default camera. */}
+          <PerspectiveCamera
+            makeDefault
+            position={framing.position}
+            fov={50}
+            near={0.1}
+            far={framing.span * 20}
+          />
+          <OrbitControls
+            ref={controlsRef}
+            makeDefault
+            target={framing.target}
+            enableDamping
+            dampingFactor={0.08}
+            maxPolarAngle={Math.PI / 2.05}
+            minDistance={1}
+            maxDistance={framing.span * 5}
+          />
+        </Viewer>
       </ViewerErrorBoundary>
+
+      {status === 'ready' && (
+        <button
+          onClick={resetView}
+          title="Frame the whole floor"
+          className="absolute top-4 right-4 z-10 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/85 backdrop-blur shadow-md text-sm font-medium text-gray-700 hover:text-gray-900 hover:bg-white transition-all"
+        >
+          <Maximize2 className="w-4 h-4" />
+          Reset view
+        </button>
+      )}
 
       <div className="absolute bottom-3 left-3 z-10 rounded-md bg-white/85 backdrop-blur px-3 py-2 text-xs text-slate-600 shadow-sm">
         <span className="font-medium text-slate-800">Pascal viewer</span>
