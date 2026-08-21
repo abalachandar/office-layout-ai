@@ -1,14 +1,18 @@
 /**
- * PascalScene3D — renders a generated layout through Pascal's 3D runtime
- * (@pascal-app/viewer) instead of our hand-rolled Scene3D.
+ * PascalScene3D — an editable 3D view of a generated layout, built on Pascal's
+ * engine (https://github.com/pascalorg/editor).
  *
- * The layout is converted to a Pascal scene graph (see utils/pascalConverter)
- * and pushed into Pascal's Zustand scene store, which the Viewer reads from.
- * The Viewer owns its own canvas, camera, lighting and post-processing.
+ * This mounts Pascal's own embed surface — Grid, ToolManager, NodeArrowHandles
+ * and MoveTool — on top of a bare <Viewer>. That is the integration path
+ * Pascal documents for hosts that want authentic selection handles and build
+ * tools inside their own UI rather than Pascal's full editor shell. So it is
+ * their geometry engine and their tools, with our chrome and our metrics.
  *
- * View-only for now: the store is set read-only. Furniture renders as real GLB
- * models from Pascal's catalog, streamed from their CDN, so this view needs
- * network access.
+ * Furniture renders as real GLB models from Pascal's catalog, streamed from
+ * their CDN, so this view needs network access.
+ *
+ * Edits live in Pascal's scene store and are not yet persisted back to our
+ * backend — reload and you are back to the generated layout.
  */
 
 import {
@@ -22,9 +26,22 @@ import {
 } from 'react';
 import { loadPlugin, useScene } from '@pascal-app/core';
 import { builtinPlugin } from '@pascal-app/nodes';
-import { Viewer } from '@pascal-app/viewer';
+import { Viewer, useViewer } from '@pascal-app/viewer';
+import {
+  Grid,
+  MoveTool,
+  NodeArrowHandles,
+  ToolManager,
+  useEditor,
+} from '@pascal-app/editor';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
-import { Maximize2 } from 'lucide-react';
+import {
+  Maximize2,
+  Minus,
+  MousePointer2,
+  RotateCcw,
+  Square,
+} from 'lucide-react';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 
 import { layoutToPascalScene, summarizeScene } from '../utils/pascalConverter';
@@ -34,12 +51,29 @@ interface Props {
   layout: GeneratedLayout;
 }
 
+/** The built-in node registry is global; load it once before any Viewer mounts. */
+let pluginLoad: Promise<unknown> | null = null;
+function ensurePluginLoaded(): Promise<unknown> {
+  if (!pluginLoad) pluginLoad = Promise.resolve(loadPlugin(builtinPlugin));
+  return pluginLoad;
+}
+
+function webGpuSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'gpu' in navigator;
+}
+
+type ToolId = 'select' | 'wall' | 'zone';
+
+const TOOLS: { id: ToolId; label: string; icon: typeof MousePointer2 }[] = [
+  { id: 'select', label: 'Select', icon: MousePointer2 },
+  { id: 'wall', label: 'Wall', icon: Minus },
+  { id: 'zone', label: 'Zone', icon: Square },
+];
+
 /**
- * Pascal's renderer runs a lot of WebGPU setup during render. Without a
- * boundary, any failure in there propagates up and unmounts the entire app —
- * the user sees a white page and has to reload. Contain it here so a broken
- * viewer costs the tab, not the session, and show the error rather than
- * swallowing it.
+ * Pascal's renderer does substantial GPU setup during render. Without a
+ * boundary any failure there unmounts the whole app — a white page needing a
+ * reload. Contain it, and show the error instead of swallowing it.
  */
 class ViewerErrorBoundary extends Component<
   { children: ReactNode },
@@ -77,37 +111,36 @@ class ViewerErrorBoundary extends Component<
   }
 }
 
-/**
- * The built-in node registry is global and must be loaded exactly once before
- * any Viewer mounts, so the promise is memoised at module scope rather than
- * per component.
- */
-let pluginLoad: Promise<unknown> | null = null;
-function ensurePluginLoaded(): Promise<unknown> {
-  if (!pluginLoad) pluginLoad = Promise.resolve(loadPlugin(builtinPlugin));
-  return pluginLoad;
-}
-
-/** Pascal renders through WebGPU; fail with an explanation rather than a blank canvas. */
-function webGpuSupported(): boolean {
-  return typeof navigator !== 'undefined' && 'gpu' in navigator;
-}
-
 export default function PascalScene3D({ layout }: Props) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [message, setMessage] = useState<string>('');
+  const [message, setMessage] = useState('');
+  const [activeTool, setActiveTool] = useState<ToolId>('select');
+  const [reloadKey, setReloadKey] = useState(0);
 
-  const scene = useMemo(() => layoutToPascalScene(layout), [layout]);
-  const summary = useMemo(() => summarizeScene(scene), [scene]);
+  const scene = useMemo(
+    () => layoutToPascalScene(layout),
+    // reloadKey lets Reset rebuild from the original layout, discarding edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layout, reloadKey],
+  );
+  const baseline = useMemo(() => Object.keys(scene.nodes).length, [scene]);
+
+  // Live from Pascal's store, so edits are visibly landing.
+  const liveCount = useScene((s) => Object.keys(s.nodes).length);
+
+  // Pascal's build tools and mover own the pointer while active. drei's
+  // OrbitControls knows nothing about that, so dragging a wall would also
+  // orbit the camera unless we stand down. `inputDragging` is the flag Pascal
+  // documents for cooperating with a host's camera controls.
+  const inputDragging = useViewer((s) => s.inputDragging);
+  const cameraLocked = activeTool !== 'select' || inputDragging;
 
   /**
    * Framing for the whole building, in Pascal's coordinates.
    *
    * @pascal-app/viewer hardcodes its camera to [10, 10, 10] and mounts no
-   * controls at all — orbit/zoom live in @pascal-app/editor, which we cannot
-   * import without dragging its untyped source into the build. On a 40x25 m
-   * plate that fixed camera sits *inside* the building with no way out, so we
-   * supply our own camera and controls as Viewer children instead.
+   * controls, so on a 40x25 m plate it sits inside the building with no way
+   * out. We supply camera and controls as Viewer children instead.
    */
   const framing = useMemo(() => {
     const b = layout.floor_plan.boundary;
@@ -153,9 +186,27 @@ export default function PascalScene3D({ layout }: Props) {
     ensurePluginLoaded()
       .then(() => {
         if (cancelled) return;
+
         const store = useScene.getState();
+        store.setReadOnly(false); // editable — the whole point
         store.setScene(scene.nodes as never, scene.rootNodeIds as never);
-        store.setReadOnly(true);
+
+        // Build tools place onto useViewer.selection.levelId, so a building
+        // and level must be selected before any tool will do anything.
+        const all = Object.values(scene.nodes);
+        const building = all.find((n) => n.type === 'building');
+        const level = all.find((n) => n.type === 'level');
+        useViewer.getState().setSelection({
+          buildingId: (building?.id ?? null) as never,
+          levelId: (level?.id ?? null) as never,
+          zoneId: null,
+          selectedIds: [],
+        });
+
+        const editor = useEditor.getState();
+        editor.setMode('select');
+        editor.setTool(null);
+        setActiveTool('select');
         setStatus('ready');
       })
       .catch((err: unknown) => {
@@ -169,41 +220,101 @@ export default function PascalScene3D({ layout }: Props) {
     };
   }, [scene]);
 
-  // Drop the scene on unmount so switching layouts cannot leave stale
-  // geometry in the shared store.
+  // Drop the scene and disarm any tool on unmount, so switching layouts cannot
+  // leave stale geometry or an armed tool in the shared stores.
   useEffect(() => {
     return () => {
       try {
+        useEditor.getState().setTool(null);
+        useEditor.getState().setMode('select');
         useScene.getState().unloadScene();
       } catch {
-        /* store may already be torn down */
+        /* stores may already be torn down */
       }
     };
+  }, []);
+
+  const selectTool = useCallback((id: ToolId) => {
+    const editor = useEditor.getState();
+    if (id === 'select') {
+      editor.setMode('select');
+      editor.setTool(null);
+    } else {
+      editor.setMode('build');
+      editor.setTool(id);
+    }
+    setActiveTool(id);
   }, []);
 
   if (status === 'error') {
     return (
       <div className="w-full h-full flex items-center justify-center bg-slate-50">
         <div className="max-w-md text-center px-6">
-          <p className="text-sm font-medium text-slate-700">Pascal viewer unavailable</p>
+          <p className="text-sm font-medium text-slate-700">Pascal editor unavailable</p>
           <p className="mt-2 text-sm text-slate-500">{message}</p>
         </div>
       </div>
     );
   }
 
+  const edited = status === 'ready' && liveCount !== baseline;
+
   return (
     <div className="relative w-full h-full">
       {status === 'loading' && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-50">
-          <p className="text-sm text-slate-500">Loading Pascal scene…</p>
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-50">
+          <p className="text-sm text-slate-500">Loading editor…</p>
         </div>
       )}
 
+      {/* Our chrome, driving Pascal's tools */}
+      <div className="absolute top-4 right-4 z-10 flex flex-col gap-1 p-1 rounded-xl bg-white/85 backdrop-blur shadow-md">
+        {TOOLS.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            onClick={() => selectTool(id)}
+            title={
+              id === 'select'
+                ? 'Select and move objects'
+                : `Draw a ${label.toLowerCase()}`
+            }
+            className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-all ${
+              activeTool === id
+                ? 'bg-primary-600 text-white shadow'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+            }`}
+          >
+            <Icon className="w-4 h-4" />
+            {label}
+          </button>
+        ))}
+
+        <div className="h-px bg-gray-200 my-1" />
+
+        <button
+          onClick={resetView}
+          title="Frame the whole floor"
+          className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-all"
+        >
+          <Maximize2 className="w-4 h-4" />
+          Fit
+        </button>
+        <button
+          onClick={() => {
+            selectTool('select');
+            setReloadKey((k) => k + 1);
+          }}
+          title="Discard edits and regenerate from the layout"
+          className="px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-all"
+        >
+          <RotateCcw className="w-4 h-4" />
+          Reset
+        </button>
+      </div>
+
       <ViewerErrorBoundary>
-        <Viewer>
-          {/* Mounted as children so they land inside the viewer's canvas and
-              take over from its fixed default camera. */}
+        <Viewer renderContext="editor">
+          {/* Ours: framing and navigation. */}
           <PerspectiveCamera
             makeDefault
             position={framing.position}
@@ -215,34 +326,50 @@ export default function PascalScene3D({ layout }: Props) {
             ref={controlsRef}
             makeDefault
             target={framing.target}
+            enabled={!cameraLocked}
             enableDamping
             dampingFactor={0.08}
             maxPolarAngle={Math.PI / 2.05}
             minDistance={1}
             maxDistance={framing.span * 5}
           />
+
+          {/* Pascal's: the actual editing surface. Grid raycasts the pointer
+              and emits the grid:move / grid:click events the build tools
+              consume — without it the tools mount but never track the
+              cursor. */}
+          <Grid />
+          <ToolManager />
+          <NodeArrowHandles />
+          <MoveTool />
         </Viewer>
       </ViewerErrorBoundary>
 
-      {status === 'ready' && (
-        <button
-          onClick={resetView}
-          title="Frame the whole floor"
-          className="absolute top-4 right-4 z-10 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/85 backdrop-blur shadow-md text-sm font-medium text-gray-700 hover:text-gray-900 hover:bg-white transition-all"
-        >
-          <Maximize2 className="w-4 h-4" />
-          Reset view
-        </button>
-      )}
-
       <div className="absolute bottom-3 left-3 z-10 rounded-md bg-white/85 backdrop-blur px-3 py-2 text-xs text-slate-600 shadow-sm">
-        <span className="font-medium text-slate-800">Pascal viewer</span>
+        <span className="font-medium text-slate-800">Pascal editor</span>
         <span className="mx-2 text-slate-300">|</span>
-        {summary.total} nodes
+        {liveCount} nodes
+        {edited && (
+          <>
+            <span className="mx-2 text-slate-300">|</span>
+            <span className="text-amber-600 font-medium">
+              edited ({liveCount > baseline ? '+' : ''}
+              {liveCount - baseline})
+            </span>
+          </>
+        )}
         <span className="mx-2 text-slate-300">|</span>
-        {summary.byType.wall ?? 0} walls, {summary.byType.zone ?? 0} zones,{' '}
-        {summary.byType.item ?? 0} furniture
+        <span className="text-slate-400">
+          {summary(scene)} · edits are not saved yet
+        </span>
       </div>
     </div>
   );
+}
+
+function summary(scene: ReturnType<typeof layoutToPascalScene>): string {
+  const s = summarizeScene(scene);
+  return `${s.byType.wall ?? 0} walls, ${s.byType.zone ?? 0} zones, ${
+    s.byType.item ?? 0
+  } furniture`;
 }
