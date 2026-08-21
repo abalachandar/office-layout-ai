@@ -4,9 +4,13 @@
  * Converts an office-layout-ai `GeneratedLayout` into a Pascal editor scene
  * (https://github.com/pascalorg/editor).
  *
- * SCOPE (pass 1): structural geometry only — Site / Building / Level / Slab /
- * Wall / Zone. Furniture is deliberately NOT converted; Pascal's ItemNode
- * requires a GLB asset per furniture type, which is a separate workstream.
+ * Converts Site / Building / Level / Slab / Wall / Zone and furniture.
+ *
+ * Furniture becomes Pascal ItemNodes backed by real GLB models from Pascal's
+ * built-in catalog (see utils/furnitureAssets). Two of our eighteen types —
+ * partition and phone booth pod — have no catalog counterpart and are skipped
+ * rather than substituted with something misleading; the count is reported on
+ * the level node.
  *
  * ---------------------------------------------------------------------------
  * COORDINATE SYSTEMS — read this before changing anything
@@ -35,11 +39,13 @@
 
 import type {
   BoundingBox,
+  FurnitureItem,
   GeneratedLayout,
   Point2D,
   Wall,
   Zone,
 } from '../types';
+import { assetForFurniture } from './furnitureAssets';
 
 // ---------------------------------------------------------------------------
 // Types (structural mirrors of Pascal's Zod schemas — validated in scripts/)
@@ -100,10 +106,45 @@ export function toElevation(z: number): number {
 /**
  * Our plan rotation (degrees CCW about +Z) -> Pascal euler [x, y, z] radians.
  * The Y-negation flips rotation direction, hence the leading minus.
- * Unused in pass 1; kept here so furniture conversion inherits the same math.
  */
 export function toEuler(degrees: number): [number, number, number] {
   return [0, -(degrees * Math.PI) / 180, 0];
+}
+
+/**
+ * Fit a catalog model to the footprint our layout engine intended.
+ *
+ * Our FurnitureItem carries width/depth (plan) and height (vertical); the
+ * asset's `dimensions` are [width, height, depth] in Pascal's Y-up frame. A
+ * desk we sized 1.6 x 0.8 m has to be scaled against whatever the GLB happens
+ * to measure, or every item renders at the model's native size.
+ *
+ * Crucially the two can disagree about which plan axis is the long one. Our
+ * whiteboard is 0.05 wide by 1.5 deep (thin, running along Y); the catalog's
+ * picture is 1.47 wide by 0.06 deep (thin, running along Z). Scaling axis for
+ * axis then asks for 25x on one axis and 0.03x on another, producing a
+ * smeared, unrecognisable model. When the aspects disagree we rotate the asset
+ * a quarter turn and swap the plan axes instead.
+ */
+function fitAsset(
+  item: FurnitureItem,
+  dims: [number, number, number],
+): { scale: [number, number, number]; extraYawDegrees: number } {
+  const safe = (want: number, have: number) =>
+    have > 1e-6 && want > 1e-6 ? want / have : 1;
+
+  const [assetW, assetH, assetD] = dims;
+  const itemIsWide = item.width >= item.depth;
+  const assetIsWide = assetW >= assetD;
+  const swapPlanAxes = itemIsWide !== assetIsWide;
+
+  const wantW = swapPlanAxes ? item.depth : item.width;
+  const wantD = swapPlanAxes ? item.width : item.depth;
+
+  return {
+    scale: [safe(wantW, assetW), safe(item.height, assetH), safe(wantD, assetD)],
+    extraYawDegrees: swapPlanAxes ? 90 : 0,
+  };
 }
 
 /** Signed area of a plan polygon. Positive = counter-clockwise. */
@@ -328,6 +369,65 @@ export function layoutToPascalScene(
     levelChildren.push(id);
   }
 
+  // --- Furniture ------------------------------------------------------------
+  // Items are parented to the LEVEL, not the zone: Pascal's ZoneNode has no
+  // children, so zone membership becomes a spatial question rather than a
+  // containment one. We record the owning zone in metadata so per-zone metrics
+  // can still be recomputed after an edit.
+  let skippedFurniture = 0;
+  const skippedTypes = new Set<string>();
+
+  const emitFurniture = (item: FurnitureItem, zoneName: string, zoneType: string) => {
+    const asset = assetForFurniture(item.furniture_type);
+    if (!asset) {
+      skippedFurniture++;
+      skippedTypes.add(item.furniture_type);
+      return;
+    }
+
+    const id = nextId('item');
+    const fit = fitAsset(item, asset.dimensions);
+    nodes[id] = {
+      object: 'node',
+      id,
+      type: 'item',
+      name: asset.name,
+      parentId: levelId,
+      visible: true,
+      position: [
+        item.position.x,
+        toElevation(item.position.z ?? 0),
+        -item.position.y,
+      ],
+      rotation: toEuler((item.rotation ?? 0) + fit.extraYawDegrees),
+      scale: fit.scale,
+      children: [],
+      asset: {
+        id: asset.id,
+        category: asset.category,
+        name: asset.name,
+        thumbnail: asset.thumbnail,
+        src: asset.src,
+        source: 'library',
+        dimensions: asset.dimensions,
+        offset: asset.offset,
+        rotation: asset.rotation,
+        scale: asset.scale,
+        ...(asset.attachTo ? { attachTo: asset.attachTo } : {}),
+        ...(asset.surface ? { surface: asset.surface } : {}),
+      },
+      metadata: stamp({
+        furnitureType: item.furniture_type,
+        zoneName,
+        zoneType,
+        // Our colour is a flat swatch; the GLB brings its own materials, so
+        // this is kept only for round-tripping back to our schema.
+        sourceColor: item.color,
+      }),
+    };
+    levelChildren.push(id);
+  };
+
   // --- Zones ----------------------------------------------------------------
   // Our Zone is an axis-aligned rectangle; Pascal's is an arbitrary polygon.
   // Widening is lossless. Narrowing (Pascal -> us) is NOT, which is why the
@@ -353,11 +453,18 @@ export function layoutToPascalScene(
       }),
     };
     levelChildren.push(id);
+
+    for (const item of zone.furniture ?? []) {
+      emitFurniture(item, zone.name, zone.zone_type);
+    }
   }
 
   // Surface what was dropped rather than letting it vanish silently.
-  (nodes[levelId].metadata as Record<string, unknown>).skippedDegenerateWalls =
-    skippedWalls;
+  Object.assign(nodes[levelId].metadata as Record<string, unknown>, {
+    skippedDegenerateWalls: skippedWalls,
+    skippedFurniture,
+    skippedFurnitureTypes: [...skippedTypes],
+  });
 
   return { nodes, rootNodeIds: [siteId] };
 }

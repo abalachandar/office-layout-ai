@@ -488,6 +488,31 @@ class LayoutEngine:
         )
 
     @staticmethod
+    def _clamp_rect(rect: BoundingBox, bx, by, bw, bh, margin) -> BoundingBox:
+        """
+        Keep a zone inside the floor plate, preserving its size.
+
+        Zones anchored to an MEP fixture (pantry to plumbing, server room to an
+        electrical panel) were built directly around that point. A fixture near
+        the edge of the plan therefore produced a rectangle hanging off the
+        floor, and the furniture inside it landed at negative coordinates —
+        visibly floating outside the building in the 3D view.
+        """
+        lo_x, hi_x = bx + margin, bx + bw - margin
+        lo_y, hi_y = by + margin, by + bh - margin
+
+        w = min(rect.width, max(hi_x - lo_x, 0.1))
+        h = min(rect.height, max(hi_y - lo_y, 0.1))
+
+        x0 = min(max(rect.min_point.x, lo_x), max(hi_x - w, lo_x))
+        y0 = min(max(rect.min_point.y, lo_y), max(hi_y - h, lo_y))
+
+        return BoundingBox(
+            min_point=Point2D(x=x0, y=y0),
+            max_point=Point2D(x=x0 + w, y=y0 + h),
+        )
+
+    @staticmethod
     def _overlaps(a: BoundingBox, b: BoundingBox) -> bool:
         return not (
             a.max_point.x <= b.min_point.x
@@ -614,9 +639,12 @@ class LayoutEngine:
 
         if self.fp.mep.plumbing_points:
             pp = self.fp.mep.plumbing_points[0]
-            rect = BoundingBox(
-                min_point=Point2D(x=pp.x - pw / 2, y=pp.y - ph / 2),
-                max_point=Point2D(x=pp.x + pw / 2, y=pp.y + ph / 2),
+            rect = self._clamp_rect(
+                BoundingBox(
+                    min_point=Point2D(x=pp.x - pw / 2, y=pp.y - ph / 2),
+                    max_point=Point2D(x=pp.x + pw / 2, y=pp.y + ph / 2),
+                ),
+                bx, by, bw, bh, margin,
             )
         else:
             rect = self._find_free_rect(bx, by, bw, bh, margin, allocated, pw, ph, prefer_edge=prefer)
@@ -717,9 +745,12 @@ class LayoutEngine:
         prefer = "right"
         if self.fp.mep.electrical_panels:
             ep = self.fp.mep.electrical_panels[0]
-            rect = BoundingBox(
-                min_point=Point2D(x=ep.x - sw / 2, y=ep.y - sh / 2),
-                max_point=Point2D(x=ep.x + sw / 2, y=ep.y + sh / 2),
+            rect = self._clamp_rect(
+                BoundingBox(
+                    min_point=Point2D(x=ep.x - sw / 2, y=ep.y - sh / 2),
+                    max_point=Point2D(x=ep.x + sw / 2, y=ep.y + sh / 2),
+                ),
+                bx, by, bw, bh, margin,
             )
         else:
             rect = self._find_free_rect(bx, by, bw, bh, margin, allocated, sw, sh, prefer_edge=prefer)

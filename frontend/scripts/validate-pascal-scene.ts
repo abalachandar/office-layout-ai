@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 
 import {
   BuildingNode,
+  ItemNode,
   LevelNode,
   SiteNode,
   SlabNode,
@@ -39,6 +40,7 @@ const SCHEMAS: Record<string, { safeParse: (v: unknown) => any }> = {
   slab: SlabNode,
   wall: WallNode,
   zone: ZoneNode,
+  item: ItemNode,
 };
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -240,7 +242,54 @@ function checkGeometry(
     }
   }
 
-  if (failures === 0) console.log(`  ✓ ${label}: geometry checks passed`);
+  // 6. Furniture. Every item our engine produced must either become an
+  //    ItemNode or be explicitly accounted for as unmapped — silently losing
+  //    desks is exactly the kind of thing that looks fine until someone counts.
+  const items = Object.values(scene.nodes).filter((n) => n.type === 'item');
+  const sourceFurniture = layout.zones.reduce(
+    (n, z) => n + (z.furniture?.length ?? 0),
+    0,
+  );
+  const level = Object.values(scene.nodes).find((n) => n.type === 'level');
+  const skipped = (level?.metadata as { skippedFurniture?: number })
+    ?.skippedFurniture ?? 0;
+
+  if (items.length + skipped !== sourceFurniture) {
+    fail(
+      `furniture lost: ${sourceFurniture} in layout, ${items.length} emitted, ` +
+        `${skipped} reported skipped`,
+    );
+  }
+
+  for (const node of items) {
+    const pos = node.position as [number, number, number];
+    const scale = node.scale as [number, number, number];
+
+    // Items must sit inside the slab footprint (x, z are plan axes; y is up).
+    if (!pointInPolygon([pos[0], pos[2]], slabPoly)) {
+      fail(`${node.id} at [${pos[0].toFixed(1)}, ${pos[2].toFixed(1)}] is outside the slab`);
+    }
+    // A zero or negative scale silently hides a model.
+    if (scale.some((s) => !Number.isFinite(s) || s <= 0)) {
+      fail(`${node.id} has a non-positive scale [${scale}]`);
+    }
+    // Catch a wildly wrong scale, which usually means the dimension axes were
+    // mismatched between our width/depth/height and the asset's [w, h, d].
+    if (scale.some((s) => s > 20)) {
+      fail(`${node.id} scaled by ${scale.map((s) => s.toFixed(1))} — axis mismatch?`);
+    }
+    const asset = node.asset as { src?: string };
+    if (!asset?.src?.startsWith('http')) {
+      fail(`${node.id} has no usable model URL`);
+    }
+  }
+
+  if (failures === 0) {
+    console.log(
+      `  ✓ ${label}: geometry checks passed ` +
+        `(${items.length} furniture rendered, ${skipped} unmapped)`,
+    );
+  }
   return failures;
 }
 

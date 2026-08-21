@@ -6,8 +6,9 @@
  * and pushed into Pascal's Zustand scene store, which the Viewer reads from.
  * The Viewer owns its own canvas, camera, lighting and post-processing.
  *
- * View-only for now: the store is set read-only, and furniture is not yet
- * converted because Pascal's ItemNode requires a GLB asset per furniture type.
+ * View-only for now: the store is set read-only. Furniture renders as real GLB
+ * models from Pascal's catalog, streamed from their CDN, so this view needs
+ * network access.
  */
 
 import { Component, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -159,9 +160,8 @@ export default function PascalScene3D({ layout }: Props) {
         <span className="mx-2 text-slate-300">|</span>
         {summary.total} nodes
         <span className="mx-2 text-slate-300">|</span>
-        {summary.byType.wall ?? 0} walls, {summary.byType.zone ?? 0} zones
-        <span className="mx-2 text-slate-300">|</span>
-        <span className="text-slate-400">furniture not yet converted</span>
+        {summary.byType.wall ?? 0} walls, {summary.byType.zone ?? 0} zones,{' '}
+        {summary.byType.item ?? 0} furniture
       </div>
     </div>
   );
