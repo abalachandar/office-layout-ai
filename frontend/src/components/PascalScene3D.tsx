@@ -184,6 +184,12 @@ class EditorOverlayBoundary extends Component<
 export default function PascalScene3D({ layout, fallback }: Props) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
+  // Errors thrown inside the render loop never reach a React error boundary,
+  // so they are trapped at the window level and shown here instead of only
+  // appearing in DevTools.
+  const [fatal, setFatal] = useState<{ message: string; stack: string } | null>(
+    null,
+  );
   const [activeTool, setActiveTool] = useState<ToolId>('select');
   const [reloadKey, setReloadKey] = useState(0);
   const [toolsFailed, setToolsFailed] = useState<string | null>(null);
@@ -200,6 +206,30 @@ export default function PascalScene3D({ layout, fallback }: Props) {
           'that require the WebGPU renderer.',
       );
     }
+  }, []);
+
+  // Trap anything that escapes React while this view is mounted: render-loop
+  // throws, async failures inside the renderer, rejected GPU promises.
+  useEffect(() => {
+    const record = (msg: string, stack: string) => {
+      setFatal((prev) => prev ?? { message: msg, stack });
+    };
+    const onError = (e: ErrorEvent) => {
+      record(
+        e.error?.message ?? e.message ?? 'Unknown error',
+        e.error?.stack ?? `${e.filename}:${e.lineno}:${e.colno}`,
+      );
+    };
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const r = e.reason as { message?: string; stack?: string } | undefined;
+      record(r?.message ?? String(e.reason), r?.stack ?? '');
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
   }, []);
 
   const handleOverlayFailure = useCallback((error: Error) => {
@@ -354,6 +384,41 @@ export default function PascalScene3D({ layout, fallback }: Props) {
     }
     setActiveTool(id);
   }, []);
+
+  // A render-loop failure leaves the canvas dead, so stop rendering the Viewer
+  // and show the error instead of a frozen or blank scene.
+  if (fatal) {
+    return (
+      <div className="w-full h-full overflow-auto bg-slate-50 p-6">
+        <div className="max-w-2xl mx-auto">
+          <p className="text-sm font-semibold text-slate-800">
+            The 3D editor crashed
+          </p>
+          <p className="mt-1 text-sm text-slate-500">
+            Copy this and send it over — it names the actual failure.
+          </p>
+          <button
+            onClick={() =>
+              void navigator.clipboard?.writeText(
+                `${fatal.message}\n\n${fatal.stack}`,
+              )
+            }
+            className="mt-3 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-medium hover:bg-slate-700"
+          >
+            Copy error
+          </button>
+          <pre className="mt-3 text-xs bg-white border border-slate-200 text-slate-700 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
+            {fatal.message}
+            {fatal.stack ? `\n\n${fatal.stack}` : ''}
+          </pre>
+          <p className="mt-3 text-xs text-slate-400">
+            Renderer: {rendererName || 'not detected'} · WebGPU:{' '}
+            {webGpuLive === null ? 'undetermined' : String(webGpuLive)}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (status === 'error') {
     // Degrade to the built-in renderer rather than showing an error panel
