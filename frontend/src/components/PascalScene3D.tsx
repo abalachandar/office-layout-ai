@@ -95,6 +95,10 @@ function ensurePluginLoaded(): Promise<unknown> {
   return pluginLoad;
 }
 
+/** Id of Pascal's built-in node plugin, as the scene store records it. */
+const BUILTIN_PLUGIN_ID =
+  (builtinPlugin as unknown as { id?: string }).id ?? 'pascal:core';
+
 /** Pascal renders through WebGPU; fail with an explanation rather than a blank canvas. */
 function webGpuSupported(): boolean {
   return typeof navigator !== 'undefined' && 'gpu' in navigator;
@@ -161,7 +165,15 @@ export default function PascalScene3D({ layout, fallback }: Props) {
       .then(() => {
         if (cancelled) return;
         const store = useScene.getState();
-        store.setScene(scene.nodes as never, scene.rootNodeIds as never);
+        store.setScene(scene.nodes as never, scene.rootNodeIds as never, {
+          // The store tracks which plugins are installed separately from the
+          // global node registry, and unloadScene() clears that list. Since
+          // loadPlugin() is memoised it never re-runs, so on a second visit
+          // the registry was populated but the store believed no plugins were
+          // installed — and nothing rendered. Restate it on every load.
+          installedPlugins: [BUILTIN_PLUGIN_ID],
+          hasExplicitPluginInstallState: true,
+        });
         store.setReadOnly(true);
         setStatus('ready');
       })
@@ -176,17 +188,16 @@ export default function PascalScene3D({ layout, fallback }: Props) {
     };
   }, [scene]);
 
-  // Drop the scene on unmount so switching layouts cannot leave stale
-  // geometry in the shared store.
-  useEffect(() => {
-    return () => {
-      try {
-        useScene.getState().unloadScene();
-      } catch {
-        /* store may already be torn down */
-      }
-    };
-  }, []);
+  // Deliberately no unloadScene() on unmount.
+  //
+  // It looks like tidy cleanup but it also wipes installedPlugins and resets
+  // hasExplicitPluginInstallState, and because loadPlugin() is memoised at
+  // module scope it never re-registers. The result was a blank canvas on the
+  // second visit to this tab: the node registry was populated but the store
+  // believed nothing was installed, so no renderers mounted.
+  //
+  // Every mount calls setScene with the full graph anyway, so there is no
+  // stale geometry to clean up.
 
   if (status === 'error') {
     if (fallback) {
