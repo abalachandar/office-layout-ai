@@ -202,20 +202,43 @@ class LayoutEngine:
     def _spot_is_free(
         self, x: float, y: float, w: float, d: float,
         allocated: list[BoundingBox],
+        placed: Optional[list[BoundingBox]] = None,
     ) -> bool:
         """
-        Is this furniture footprint clear of every room and interior wall?
+        Is this furniture footprint clear of rooms, walls and other furniture?
+
+        Two separate failures live here:
 
         Open-plan desks were laid out on a grid across the work area with only
         a boundary check, so any room already placed inside that span — meeting
         rooms, the pantry, executive cabins — had desks rendered straight
-        through it. Roughly a third of the desks on a typical layout.
+        through it.
+
+        And each furniture pass (open desks, then standing desks, then plants)
+        ran its own grid with its own spacing, unaware of what earlier passes
+        had put down. The two desk grids interleaved half a metre apart, which
+        is what made the floor look randomly strewn rather than laid out.
+        `placed` carries the footprints committed so far in this zone.
         """
         box = BoundingBox(
             min_point=Point2D(x=x, y=y),
             max_point=Point2D(x=x + w, y=y + d),
         )
-        return not self._overlaps_any(box, allocated) and not self._hits_wall(box)
+        if self._overlaps_any(box, allocated) or self._hits_wall(box):
+            return False
+        if placed and self._overlaps_any(box, placed):
+            return False
+        return True
+
+    @staticmethod
+    def _commit(placed: list[BoundingBox], x: float, y: float, w: float, d: float) -> None:
+        """Record a footprint so later passes route around it."""
+        placed.append(
+            BoundingBox(
+                min_point=Point2D(x=x, y=y),
+                max_point=Point2D(x=x + w, y=y + d),
+            )
+        )
 
     def generate(self, count: int = 3, seed: Optional[int] = None) -> list[GeneratedLayout]:
         if seed is not None:
@@ -471,6 +494,7 @@ class LayoutEngine:
         rect = self._find_free_rect(bx, by, bw, bh, margin, allocated, pod_w, pod_h, prefer_edge="any")
 
         furniture: list[FurnitureItem] = []
+        placed_boxes: list[BoundingBox] = []
         desk_spacing_x = DESK_SIZE["width"] + 0.4
         desk_spacing_y = DESK_SIZE["depth"] * 2 + 0.8
         cols = max(int(pod_w / desk_spacing_x), 1)
@@ -487,9 +511,14 @@ class LayoutEngine:
                 if dx + DESK_SIZE["width"] > rect.max_point.x or dy + DESK_SIZE["depth"] > rect.max_point.y:
                     continue
                 if not self._spot_is_free(
-                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6, allocated
+                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6,
+                    allocated, placed_boxes,
                 ):
                     continue
+                self._commit(
+                    placed_boxes, dx, dy - 0.6,
+                    DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6,
+                )
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.DESK,
                     position=Point3D(x=dx + DESK_SIZE["width"] / 2, y=dy + DESK_SIZE["depth"] / 2, z=0),
@@ -1061,6 +1090,9 @@ class LayoutEngine:
         )
 
         furniture: list[FurnitureItem] = []
+        # Footprints committed in this zone, so each pass routes around the
+        # previous ones instead of laying an independent overlapping grid.
+        placed_boxes: list[BoundingBox] = []
 
         desk_spacing_x = DESK_SIZE["width"] + 0.4
         desk_spacing_y = DESK_SIZE["depth"] * 2 + 1.0
@@ -1082,9 +1114,14 @@ class LayoutEngine:
                     continue
                 # Desk plus the chair tucked in behind it.
                 if not self._spot_is_free(
-                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6, allocated
+                    dx, dy - 0.6, DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6,
+                    allocated, placed_boxes,
                 ):
                     continue
+                self._commit(
+                    placed_boxes, dx, dy - 0.6,
+                    DESK_SIZE["width"], DESK_SIZE["depth"] + 0.6,
+                )
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.DESK,
                     position=Point3D(x=dx + DESK_SIZE["width"] / 2, y=dy + DESK_SIZE["depth"] / 2, z=0),
@@ -1100,7 +1137,17 @@ class LayoutEngine:
                 placed += 1
 
         standing_placed = 0
-        standing_start_y = rect.min_point.y + 0.5 + rows_needed * desk_spacing_y + 0.5
+        # Start the standing-desk band below everything already placed, not at
+        # a position derived from the *nominal* row count. Open desks skip
+        # cells around rooms and walls, so the two grids used to interleave —
+        # a row of standing desks half a metre from a row of sitting desks,
+        # with stragglers scattered into leftover gaps. Banding them reads as
+        # a deliberate layout instead of a strewn floor.
+        occupied_to = max(
+            (b.max_point.y for b in placed_boxes),
+            default=rect.min_point.y + 0.5,
+        )
+        standing_start_y = occupied_to + 1.0
         standing_cols = max(int(zone_w / (STANDING_DESK_SIZE["width"] + 0.5)), 1)
         standing_rows = math.ceil(standing_desks / standing_cols) if standing_cols > 0 else 0
         for row in range(standing_rows * 3):
@@ -1112,9 +1159,14 @@ class LayoutEngine:
                 if dx + STANDING_DESK_SIZE["width"] > rect.max_point.x or dy + STANDING_DESK_SIZE["depth"] > rect.max_point.y:
                     continue
                 if not self._spot_is_free(
-                    dx, dy, STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"], allocated
+                    dx, dy, STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"],
+                    allocated, placed_boxes,
                 ):
                     continue
+                self._commit(
+                    placed_boxes, dx, dy,
+                    STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"],
+                )
                 furniture.append(FurnitureItem(
                     furniture_type=FurnitureType.STANDING_DESK,
                     position=Point3D(x=dx + STANDING_DESK_SIZE["width"] / 2, y=dy + STANDING_DESK_SIZE["depth"] / 2, z=0),
@@ -1126,8 +1178,9 @@ class LayoutEngine:
         for pi in range(min(4, int(zone_w / 3))):
             px = rect.min_point.x + (pi + 1) * (zone_w / 5)
             py = rect.max_point.y - 0.4
-            if not self._spot_is_free(px - 0.2, py - 0.2, 0.4, 0.4, allocated):
+            if not self._spot_is_free(px - 0.2, py - 0.2, 0.4, 0.4, allocated, placed_boxes):
                 continue
+            self._commit(placed_boxes, px - 0.2, py - 0.2, 0.4, 0.4)
             furniture.append(FurnitureItem(
                 furniture_type=FurnitureType.PLANT,
                 position=Point3D(x=px, y=py, z=0),
