@@ -89,6 +89,13 @@ const DEFAULTS: Required<ConvertOptions> = {
   levelIndex: 0,
 };
 
+/**
+ * How far a wall-mounted item may sit from a wall and still be hosted on it,
+ * in metres. Beyond this there is no plausible wall to mount on, and the item
+ * is dropped rather than left hanging in space.
+ */
+const WALL_HOST_MAX_DISTANCE = 2.0;
+
 // ---------------------------------------------------------------------------
 // Coordinate helpers
 // ---------------------------------------------------------------------------
@@ -145,6 +152,43 @@ function fitAsset(
     scale: [safe(wantW, assetW), safe(item.height, assetH), safe(wantD, assetD)],
     extraYawDegrees: swapPlanAxes ? 90 : 0,
   };
+}
+
+/**
+ * Nearest wall to a point, with the parametric position along it.
+ *
+ * Wall-mounted furniture (whiteboards, screens) arrives from the layout engine
+ * as a thin item at an elevation — the engine's way of saying "flat against a
+ * wall". Pascal expresses the same idea structurally: the item becomes a child
+ * of a WallNode with a `wallT` from 0 to 1 along its length. Without that host
+ * the item simply renders wherever its position says, which is how a painting
+ * ends up floating in mid-air a metre off the floor.
+ */
+function nearestWall(
+  point: Point2D,
+  walls: { id: string; start: Point2D; end: Point2D }[],
+): { id: string; t: number; distance: number } | null {
+  let best: { id: string; t: number; distance: number } | null = null;
+
+  for (const wall of walls) {
+    const dx = wall.end.x - wall.start.x;
+    const dy = wall.end.y - wall.start.y;
+    const lengthSq = dx * dx + dy * dy;
+    if (lengthSq < 1e-9) continue;
+
+    // Projection of the point onto the segment, clamped to its ends.
+    const raw =
+      ((point.x - wall.start.x) * dx + (point.y - wall.start.y) * dy) / lengthSq;
+    const t = Math.max(0, Math.min(1, raw));
+
+    const projX = wall.start.x + t * dx;
+    const projY = wall.start.y + t * dy;
+    const distance = Math.hypot(point.x - projX, point.y - projY);
+
+    if (!best || distance < best.distance) best = { id: wall.id, t, distance };
+  }
+
+  return best;
 }
 
 /** Signed area of a plan polygon. Positive = counter-clockwise. */
@@ -332,6 +376,9 @@ export function layoutToPascalScene(
   };
 
   // --- Walls ----------------------------------------------------------------
+  // Emitted walls, kept in OUR coordinate space so wall-mounted furniture can
+  // be matched to a host before the axis flip.
+  const wallHosts: { id: string; start: Point2D; end: Point2D }[] = [];
   let skippedWalls = 0;
   for (let sourceIndex = 0; sourceIndex < fp.walls.length; sourceIndex++) {
     const wall = fp.walls[sourceIndex];
@@ -366,6 +413,7 @@ export function layoutToPascalScene(
       children: [], // doors/windows attach here once the association pass exists
       metadata: stamp({ isExterior: wall.is_exterior, sourceIndex }),
     };
+    wallHosts.push({ id, start: wall.start, end: wall.end });
     levelChildren.push(id);
   }
 
@@ -387,6 +435,73 @@ export function layoutToPascalScene(
 
     const id = nextId('item');
     const fit = fitAsset(item, asset.dimensions);
+
+    // Which items belong on a wall has to be decided from OUR data, not the
+    // asset's metadata. Pascal's `television` carries no attachTo flag, so
+    // relying on the catalog left screens floating at 1.2 m while whiteboards
+    // were hosted correctly.
+    //
+    // The layout engine's own convention is the reliable signal: a thing that
+    // is raised off the floor AND thin on one plan axis is mounted flat
+    // against a wall. A coffee machine is raised (0.9 m, sitting on a counter)
+    // but not thin, so it stays a floor item and lands on the counter beneath
+    // it — which is exactly right.
+    const elevation = item.position.z ?? 0;
+    const isThin = Math.min(item.width, item.depth) <= 0.15;
+    const wallMounted =
+      asset.attachTo === 'wall' ||
+      asset.attachTo === 'wall-side' ||
+      (elevation > 0.1 && isThin);
+
+    if (wallMounted) {
+      const host = nearestWall(item.position, wallHosts);
+      if (!host || host.distance > WALL_HOST_MAX_DISTANCE) {
+        // Nothing close enough to mount on. Skipping beats floating.
+        skippedFurniture++;
+        skippedTypes.add(item.furniture_type);
+        return;
+      }
+
+      nodes[id] = {
+        object: 'node',
+        id,
+        type: 'item',
+        name: asset.name,
+        parentId: host.id,
+        visible: true,
+        // Position is face-local for a wall child; the elevation is what
+        // matters, the along-wall placement comes from wallT.
+        position: [0, toElevation(item.position.z ?? 0), 0],
+        rotation: [0, 0, 0],
+        scale: fit.scale,
+        children: [],
+        wallId: host.id,
+        wallT: host.t,
+        asset: {
+          id: asset.id,
+          category: asset.category,
+          name: asset.name,
+          thumbnail: asset.thumbnail,
+          src: asset.src,
+          source: 'library',
+          dimensions: asset.dimensions,
+          offset: asset.offset,
+          rotation: asset.rotation,
+          scale: asset.scale,
+          ...(asset.attachTo ? { attachTo: asset.attachTo } : {}),
+          ...(asset.surface ? { surface: asset.surface } : {}),
+        },
+        metadata: stamp({
+          furnitureType: item.furniture_type,
+          zoneName,
+          zoneType,
+          hostWallDistance: Number(host.distance.toFixed(3)),
+        }),
+      };
+      (nodes[host.id].children as string[]).push(id);
+      return;
+    }
+
     nodes[id] = {
       object: 'node',
       id,

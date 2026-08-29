@@ -264,9 +264,27 @@ function checkGeometry(
   for (const node of items) {
     const pos = node.position as [number, number, number];
     const scale = node.scale as [number, number, number];
+    const wallId = node.wallId as string | undefined;
 
-    // Items must sit inside the slab footprint (x, z are plan axes; y is up).
-    if (!pointInPolygon([pos[0], pos[2]], slabPoly)) {
+    if (wallId) {
+      // Wall-hosted item: its position is FACE-LOCAL, so comparing it to the
+      // slab is meaningless. What matters is that the host resolves and the
+      // parametric position along the wall is in range.
+      const host = scene.nodes[wallId];
+      if (!host || host.type !== 'wall') {
+        fail(`${node.id} names wall "${wallId}" as host, which does not resolve`);
+      } else if (!(host.children as string[])?.includes(node.id)) {
+        fail(`${node.id} is not listed among its host wall's children`);
+      }
+      const t = node.wallT as number;
+      if (!(typeof t === 'number' && t >= 0 && t <= 1)) {
+        fail(`${node.id} has wallT ${t}, outside 0..1`);
+      }
+      if (node.parentId !== wallId) {
+        fail(`${node.id} is parented to ${node.parentId} but hosted on ${wallId}`);
+      }
+    } else if (!pointInPolygon([pos[0], pos[2]], slabPoly)) {
+      // Floor-standing item: must sit inside the slab footprint.
       fail(`${node.id} at [${pos[0].toFixed(1)}, ${pos[2].toFixed(1)}] is outside the slab`);
     }
     // A zero or negative scale silently hides a model.
