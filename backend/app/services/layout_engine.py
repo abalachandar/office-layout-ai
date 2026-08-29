@@ -1148,32 +1148,61 @@ class LayoutEngine:
             default=rect.min_point.y + 0.5,
         )
         standing_start_y = occupied_to + 1.0
-        standing_cols = max(int(zone_w / (STANDING_DESK_SIZE["width"] + 0.5)), 1)
-        standing_rows = math.ceil(standing_desks / standing_cols) if standing_cols > 0 else 0
-        for row in range(standing_rows * 3):
-            for col in range(standing_cols):
+
+        # Standing desks go in pods of four (2 x 2) rather than one continuous
+        # row.
+        #
+        # Columns used to be derived from the full zone width, so on a 39 m
+        # plate fifteen desks fitted in a single eighteen-wide row: one long
+        # line of desks pinned against a wall, spanning the whole floor. Pods
+        # with circulation between them are how open-plan floors are actually
+        # laid out, and they leave the middle of the plate legible.
+        sw = STANDING_DESK_SIZE["width"]
+        sd = STANDING_DESK_SIZE["depth"]
+        POD_COLS, POD_ROWS = 2, 2
+        INNER_GAP = 0.4        # between desks inside a pod
+        AISLE_X, AISLE_Y = 2.0, 1.8   # circulation between pods
+
+        pod_w = POD_COLS * sw + (POD_COLS - 1) * INNER_GAP
+        pod_d = POD_ROWS * sd + (POD_ROWS - 1) * INNER_GAP
+        pitch_x = pod_w + AISLE_X
+        pitch_y = pod_d + AISLE_Y
+
+        pods_across = max(int((zone_w - 0.6) / pitch_x), 1)
+        pods_down = max(int((rect.max_point.y - standing_start_y) / pitch_y), 1)
+
+        for pod_row in range(pods_down):
+            for pod_col in range(pods_across):
                 if standing_placed >= standing_desks:
                     break
-                dx = rect.min_point.x + 0.3 + col * (STANDING_DESK_SIZE["width"] + 0.5)
-                dy = standing_start_y + row * (STANDING_DESK_SIZE["depth"] + 0.8)
-                if dx + STANDING_DESK_SIZE["width"] > rect.max_point.x or dy + STANDING_DESK_SIZE["depth"] > rect.max_point.y:
-                    continue
-                if not self._spot_is_free(
-                    dx, dy, STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"],
-                    allocated, placed_boxes,
+                pod_x = rect.min_point.x + 0.3 + pod_col * pitch_x
+                pod_y = standing_start_y + pod_row * pitch_y
+
+                # Keep a pod whole: if it will not fit intact, skip it rather
+                # than leaving one or two desks stranded on their own.
+                if (
+                    pod_x + pod_w > rect.max_point.x
+                    or pod_y + pod_d > rect.max_point.y
+                    or not self._spot_is_free(
+                        pod_x, pod_y, pod_w, pod_d, allocated, placed_boxes
+                    )
                 ):
                     continue
-                self._commit(
-                    placed_boxes, dx, dy,
-                    STANDING_DESK_SIZE["width"], STANDING_DESK_SIZE["depth"],
-                )
-                furniture.append(FurnitureItem(
-                    furniture_type=FurnitureType.STANDING_DESK,
-                    position=Point3D(x=dx + STANDING_DESK_SIZE["width"] / 2, y=dy + STANDING_DESK_SIZE["depth"] / 2, z=0),
-                    width=STANDING_DESK_SIZE["width"], depth=STANDING_DESK_SIZE["depth"], height=STANDING_DESK_SIZE["height"],
-                    color=self.palette["desk"],
-                ))
-                standing_placed += 1
+
+                for r in range(POD_ROWS):
+                    for c in range(POD_COLS):
+                        if standing_placed >= standing_desks:
+                            break
+                        dx = pod_x + c * (sw + INNER_GAP)
+                        dy = pod_y + r * (sd + INNER_GAP)
+                        self._commit(placed_boxes, dx, dy, sw, sd)
+                        furniture.append(FurnitureItem(
+                            furniture_type=FurnitureType.STANDING_DESK,
+                            position=Point3D(x=dx + sw / 2, y=dy + sd / 2, z=0),
+                            width=sw, depth=sd, height=STANDING_DESK_SIZE["height"],
+                            color=self.palette["desk"],
+                        ))
+                        standing_placed += 1
 
         for pi in range(min(4, int(zone_w / 3))):
             px = rect.min_point.x + (pi + 1) * (zone_w / 5)
